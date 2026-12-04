@@ -112,13 +112,12 @@ jobs:
             -u https://gitlab.com/OrangeFox/Manifest.git \
             -b "${{ inputs.fox_branch || 'fox_16.0' }}"
 
-          # OrangeFox's minimal manifest drops ~600 AOSP projects (cts, other
-          # devices, unused prebuilts) that this build never touches. It has to
-          # be in place before the first sync.
-          mkdir -p .repo/local_manifests
-          curl -fsSL -o .repo/local_manifests/remove-minimal.xml \
-            "https://gitlab.com/OrangeFox/Manifest/-/raw/${{ inputs.fox_branch || 'fox_16.0' }}/remove-minimal.xml"
-          grep -c '<remove-project' .repo/local_manifests/remove-minimal.xml
+          # OrangeFox's twrp-default.xml already <include>s remove-minimal.xml,
+          # so the sync is minimal out of the box (600 AOSP projects dropped).
+          # Do NOT copy it into .repo/local_manifests as well: repo would then
+          # remove every project twice and abort with
+          #   remove-project element specifies non-existent project
+          grep -c '<remove-project' .repo/manifests/remove-minimal.xml
 
           # A flaky mirror must not cost the whole job
           for attempt in 1 2 3; do
