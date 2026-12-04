@@ -192,23 +192,37 @@ jobs:
           free -h
           swapon --show || true
           df -h /
+          # Find the memory ceiling we are really working under. `free` shows the
+          # VM, but a job can be confined to a much smaller cgroup, and that cgroup
+          # is what decides when the kernel starts killing processes.
+          echo '=== cgroup ==='
+          cat /proc/self/cgroup || true
+          for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events \
+                   /sys/fs/cgroup/memory/memory.limit_in_bytes \
+                   /sys/fs/cgroup/memory/memory.failcnt \
+                   /sys/fs/cgroup/memory/memory.oom_control; do
+            if [ -r "$f" ]; then echo "--- $f"; cat "$f"; fi
+          done
+          find /sys/fs/cgroup -maxdepth 3 \
+            \( -name memory.max -o -name memory.limit_in_bytes \) 2>/dev/null | \
+            while read -r f; do echo "--- $f: $(cat "$f" 2>/dev/null)"; done
+          echo '=== limits ==='
+          ulimit -a || true
+          systemd-detect-virt || true
+          df -h /
       - name: Build the ramdisk and repack the vendor_boot
         run: |
           set -eux
           cd "$SRC"
           free -h
-          # Leave evidence of what the step really consumes: if the job is
-          # killed mid-build, memtrace.log says whether RAM or swap ran out.
-          {
-            echo "cgroup memory.max: $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
-            echo "cgroup memory.events: $(tr '\n' ' ' </sys/fs/cgroup/memory.events 2>/dev/null || echo n/a)"
-          } > memtrace.log || true
+          # Stream memory to the job log - a file is lost when the runner kills
+          # the job. The last samples before the kill show whether RAM or swap
+          # ran out, and which process was the biggest consumer.
           ( while :; do
-              echo "=== $(date -u +%T) ===" >> memtrace.log
-              free -m >> memtrace.log 2>&1 || true
-              tr '\n' ' ' </sys/fs/cgroup/memory.events >> memtrace.log 2>/dev/null || true
-              echo >> memtrace.log
-              sleep 10
+              echo "=== mem $(date -u +%T) ==="
+              free -m | sed -n '2,3p'
+              ps -eo rss,comm --sort=-rss | head -6 || true
+              sleep 20
             done ) &
           bash device/lenovo/TB311XU/tools/build_vendor_boot.sh
           free -h
