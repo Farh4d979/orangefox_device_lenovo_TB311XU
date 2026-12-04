@@ -1,0 +1,205 @@
+name: OrangeFox TB311XU
+
+# Builds an OrangeFox Recovery vendor_boot for the Lenovo Tab K10 Gen 2
+# (TB311XU, MT6768 / Helio G85, GKI 6.6, Virtual A/B).
+#
+# The device keeps its recovery in the RECOVERY ramdisk fragment of a 64 MiB
+# header-v4 vendor_boot.img. AOSP would emit an image with that fragment only,
+# which cannot boot: the stock PLATFORM fragment (kernel modules, MTK init
+# scripts, fstab.mt6768) must stay. The workflow therefore builds the recovery
+# ramdisk and repacks it into the stock vendor_boot with tools/vendor_boot_tool.py.
+#
+on:
+  workflow_dispatch:
+    inputs:
+      fox_branch:
+        description: OrangeFox manifest branch
+        required: true
+        default: fox_16.0
+      build_type:
+        description: FOX_BUILD_TYPE (Beta or Stable)
+        required: true
+        default: Beta
+      variant:
+        description: FOX_VARIANT
+        required: true
+        default: crypto
+      jobs:
+        description: Parallel jobs for repo sync and mka
+        required: true
+        default: "4"
+  push:
+    branches: [ fox_16.0 ]
+    paths-ignore:
+      - "**.md"
+
+concurrency:
+  group: orangefox-TB311XU-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    # GitHub-hosted jobs are hard-capped at 6h; fail earlier with a clear log.
+    timeout-minutes: 350
+    env:
+      SRC: /home/runner/aosp
+      DEVICE: TB311XU
+      FOX_BUILD_DEVICE: TB311XU
+      FOX_VARIANT: ${{ inputs.variant || 'crypto' }}
+      FOX_BUILD_TYPE: ${{ inputs.build_type || 'Beta' }}
+      JOBS: ${{ inputs.jobs || '4' }}
+
+    steps:
+      - name: Reclaim disk space
+        run: |
+          set -eux
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /opt/az \
+            /usr/lib/heroku /usr/local/go /usr/share/swift /usr/local/.ghcup \
+            /opt/microsoft /usr/local/share/chromium
+          sudo docker image prune -a -f || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -eux
+          sudo apt-get update -y
+          for p in bc bison build-essential ccache cpio curl flex \
+                   g++-multilib gcc-multilib git git-lfs gnupg gperf \
+                   imagemagick jq lib32z1-dev libc6-dev-i386 libelf-dev \
+                   liblz4-tool libssl-dev libxml2 libxml2-utils lzop \
+                   pngcrush python3 rsync schedtool squashfs-tools unzip \
+                   xsltproc zip zlib1g-dev lz4 libncurses5; do
+            sudo apt-get install -y "$p" || echo "W: skipping unavailable package $p"
+          done
+          df -h /
+
+      - name: Select a Java 21 JDK
+        run: |
+          set -eux
+          for d in /usr/lib/jvm/temurin-21-jdk-amd64 \
+                   /usr/lib/jvm/java-21-openjdk-amd64 \
+                   /usr/lib/jvm/zulu-21-amd64 \
+                   /usr/lib/jvm/msopenjdk-21-amd64; do
+            if [ -d "$d" ]; then
+              echo "JAVA_HOME=$d" >> "$GITHUB_ENV"
+              "$d/bin/java" -version
+              exit 0
+            fi
+          done
+          echo "E: no JDK 21 on this runner - AOSP 16 needs one" >&2
+          exit 1
+
+      - name: Install repo and sync the OrangeFox manifest
+        run: |
+          set -eux
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/repo" \
+            https://storage.googleapis.com/git-repo-downloads/repo
+          chmod u+x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/bin:$PATH"
+
+          git config --global user.name "OrangeFox CI"
+          git config --global user.email "orangefox@users.noreply.github.com"
+          git config --global color.ui false
+
+          mkdir -p "$SRC"
+          cd "$SRC"
+          repo init --depth=1 --no-tags \
+            -u https://gitlab.com/OrangeFox/Manifest.git \
+            -b "${{ inputs.fox_branch || 'fox_16.0' }}"
+
+          # OrangeFox's minimal manifest drops ~600 AOSP projects (cts, other
+          # devices, unused prebuilts) that this build never touches. It has to
+          # be in place before the first sync.
+          mkdir -p .repo/local_manifests
+          curl -fsSL -o .repo/local_manifests/remove-minimal.xml \
+            "https://gitlab.com/OrangeFox/Manifest/-/raw/${{ inputs.fox_branch || 'fox_16.0' }}/remove-minimal.xml"
+          grep -c '<remove-project' .repo/local_manifests/remove-minimal.xml
+
+          # A flaky mirror must not cost the whole job
+          for attempt in 1 2 3; do
+            repo sync -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags \
+              && break
+            echo "W: repo sync attempt $attempt failed, retrying"
+            sleep 30
+          done
+          df -h /
+          du -sh .repo 2>/dev/null || true
+
+      - name: Clone this device tree
+        run: |
+          set -eux
+          cd "$SRC"
+          TOKEN="${{ secrets.GITHUB_TOKEN }}"
+          mkdir -p device/lenovo
+          git clone --depth=1 \
+            "https://x-access-token:$TOKEN@github.com/${{ github.repository }}.git" \
+            device/lenovo/TB311XU
+          ls -l device/lenovo/TB311XU
+
+      - name: Self test the vendor_boot tooling
+        run: |
+          set -eux
+          cd "$SRC/device/lenovo/TB311XU"
+          bash tools/selftest.sh
+
+      - name: Free space before the build
+        run: |
+          set -eux
+          cd "$SRC"
+          # .repo holds the git objects for ~380 projects; the build itself
+          # never reads them, and dropping them buys 10-25 GiB on a runner.
+          du -sh .repo 2>/dev/null || true
+          rm -rf .repo
+          df -h /
+          avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+          echo "free: $((avail_kb / 1024 / 1024)) GiB"
+          if [ "$avail_kb" -lt 20971520 ]; then
+            echo "E: less than 20 GiB free, the build would run out of disk" >&2
+            exit 1
+          fi
+
+      - name: Build the ramdisk and repack the vendor_boot
+        run: |
+          set -eux
+          cd "$SRC"
+          bash device/lenovo/TB311XU/tools/build_vendor_boot.sh
+          ccache --show-stats || true
+          df -h /
+
+      - name: Collect the flashing instructions and checksums
+        run: |
+          set -eux
+          cd "$SRC/out/target/product/TB311XU"
+          cp "$SRC/device/lenovo/TB311XU/FLASH.txt" FLASH.txt
+          cat vendor_boot_orangefox.img.sha256
+          ls -l
+
+      - name: Upload the build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TB311XU-logs-${{ github.run_number }}
+          path: |
+            out/verbose.log.gz
+            out/soong.log
+            out/error.log
+            out/soong/soong_build.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload the vendor_boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-TB311XU-${{ inputs.build_type || 'Beta' }}-${{ github.run_number }}
+          path: |
+            out/target/product/TB311XU/vendor_boot_orangefox.img
+            out/target/product/TB311XU/vendor_boot_orangefox.img.sha256
+            out/target/product/TB311XU/FLASH.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

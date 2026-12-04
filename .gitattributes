@@ -1,0 +1,14 @@
+# Keep the shell scripts and makefiles LF even on a Windows checkout, and never
+# let git 'fix' our binaries.
+* text=auto eol=lf
+*.sh        text eol=lf
+*.py        text eol=lf
+*.mk        text eol=lf
+*.fstab     text eol=lf
+*.prop      text eol=lf
+*.rc        text eol=lf
+vendorsetup.sh text eol=lf
+*.img       binary -text
+*.dtb       binary -text
+*.png       binary -text
+*.zip       binary -text

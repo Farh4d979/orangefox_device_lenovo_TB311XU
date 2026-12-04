@@ -1,0 +1,39 @@
+OrangeFox Recovery for the Lenovo Tab K10 Gen 2 (TB311XU)
+============================================================
+
+vendor_boot_orangefox.img keeps the stock PLATFORM ramdisk fragment (kernel
+modules, MTK init scripts, fstab.mt6768) and replaces only the RECOVERY
+fragment.  It is a complete 64 MiB vendor_boot image.
+
+Flashing with fastboot (bootloader unlocked):
+
+    fastboot flash vendor_boot_a vendor_boot_orangefox.img
+    fastboot flash vendor_boot_b vendor_boot_orangefox.img
+    fastboot reboot recovery
+
+Both slots are flashed on purpose: the ROM's OTA never rewrites vendor_boot on
+the other slot, so a stale fragment there is harmless and the recovery survives
+a slot switch.  You can also hold Volume Down + Power on a powered-off tablet
+to reach the recovery.
+
+AVB
+---
+The image is not signed with Lenovo's key, like every other custom recovery.
+Verification has to be disabled once, if it is not already:
+
+    fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
+
+(That vbmeta.img is the one matching the ROM currently installed.  Pull it
+with "adb shell su -c 'dd if=/dev/block/by-name/vbmeta of=/sdcard/vbmeta.img'"
+or reuse one you already have.)
+
+Restoring stock
+---------------
+Flash the stock vendor_boot of the same ROM build back to both slots, or
+restore the vendor_boot backup you made in OrangeFox (Backup -> Vendor Boot).
+
+Notes
+-----
+* The first boot into OrangeFox may take up to a minute while the fragment
+  table is verified by the bootloader.
+* Do not flash this image to boot or init_boot.

@@ -1,0 +1,6 @@
+# Build outputs and device dumps
+/out/
+/dump/
+*.log
+*.cpio
+*.lz4

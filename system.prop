@@ -1,0 +1,9 @@
+# OrangeFox recovery properties for the Lenovo Tab K10 Gen 2
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
+
+# MTK platform identity
+ro.board.platform=mt6768
+ro.hardware=mt8786
+ro.product.device=TB311XU
