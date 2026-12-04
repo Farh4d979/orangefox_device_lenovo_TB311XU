@@ -178,8 +178,8 @@ jobs:
           # OOM. /swapfile is the image's own active swap device, so it cannot be
           # rewritten (ETXTBSY "Text file busy"); add a SECOND swap file.
           if [ ! -f /swap2 ]; then
-            sudo fallocate -l 12G /swap2 2>/dev/null || \
-              sudo dd if=/dev/zero of=/swap2 bs=1M count=12288 2>/dev/null || true
+            sudo fallocate -l 8G /swap2 2>/dev/null || \
+              sudo dd if=/dev/zero of=/swap2 bs=1M count=8192 2>/dev/null || true
           fi
           if [ -f /swap2 ]; then
             sudo chmod 600 /swap2 || true
@@ -218,13 +218,26 @@ jobs:
           # Stream memory to the job log - a file is lost when the runner kills
           # the job. The last samples before the kill show whether RAM or swap
           # ran out, and which process was the biggest consumer.
-          ( while :; do
+          # Watchdog + evidence stream. Two jobs:
+          #  - keep printing disk/RAM/top-process to the job log, so a kill
+          #    still leaves the last state behind;
+          #  - abort cleanly when the disk is nearly full. A clean abort gives
+          #    us the logs; a VM that dies of a full disk gives us nothing.
+          bash device/lenovo/TB311XU/tools/build_vendor_boot.sh &
+          BUILD_PID=$!
+          ( while kill -0 "$BUILD_PID" 2>/dev/null; do
               echo "=== mem $(date -u +%T) ==="
+              df -h / | tail -1
               free -m | sed -n '2,3p'
-              ps -eo rss,comm --sort=-rss | head -6 || true
+              ps -eo rss,comm --sort=-rss | head -5 || true
+              avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+              if [ "$avail_kb" -lt 4194304 ]; then
+                echo "E: less than 4 GiB free on / ($((avail_kb / 1024)) MiB) - aborting the build here so the log survives"
+                kill -TERM "$BUILD_PID" 2>/dev/null || true
+              fi
               sleep 20
             done ) &
-          bash device/lenovo/TB311XU/tools/build_vendor_boot.sh
+          wait "$BUILD_PID"
           free -h
           ccache --show-stats || true
           df -h /

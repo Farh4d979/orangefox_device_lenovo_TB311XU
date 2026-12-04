@@ -14,7 +14,7 @@
 #
 set -eo pipefail
 
-JOBS="$(nproc)"
+JOBS="${JOBS:-$(nproc)}"
 OUT="out/target/product/TB311XU"
 TREE="device/lenovo/TB311XU"
 TOOL="$TREE/tools/vendor_boot_tool.py"
