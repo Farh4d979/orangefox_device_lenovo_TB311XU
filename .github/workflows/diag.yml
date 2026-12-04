@@ -1,0 +1,41 @@
+name: Runner memory diag
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Report the real memory ceiling
+        run: |
+          set -ux
+          echo '=== meminfo ==='
+          free -h
+          grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree|Committed_AS|CommitLimit' /proc/meminfo || true
+          echo '=== cgroup v2 ==='
+          cat /proc/self/cgroup || true
+          for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.high \
+                   /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.stat; do
+            if [ -r "$f" ]; then echo "--- $f"; head -20 "$f"; fi
+          done
+          echo '=== cgroup v1 ==='
+          for f in /sys/fs/cgroup/memory/memory.limit_in_bytes \
+                   /sys/fs/cgroup/memory/memory.usage_in_bytes \
+                   /sys/fs/cgroup/memory/memory.failcnt \
+                   /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+            if [ -r "$f" ]; then echo "--- $f: $(cat "$f")"; fi
+          done
+          echo '=== any memory controller ==='
+          find /sys/fs/cgroup -maxdepth 4 \
+            \( -name memory.max -o -name memory.limit_in_bytes -o -name memory.events \) \
+            2>/dev/null | while read -r f; do echo "$f: $(head -3 "$f" 2>/dev/null | tr '\n' ' ')"; done
+          echo '=== limits ==='
+          ulimit -a || true
+          systemd-detect-virt || true
+          echo '=== cpu/disk ==='
+          nproc
+          df -h /
+          echo '=== vmstat ==='
+          cat /proc/vmstat | grep -E 'oom|pgscan|pgsteal' || true
