@@ -87,6 +87,10 @@ BOARD_RAMDISK_USE_LZ4 := true
 # Recovery in vendor_boot
 # ---------------------------------------------------------------------------
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE         := 67108864
+# Both flags are mandatory together in Android 16 (board_config.mk:1069):
+# MOVE_* puts recovery resources into the vendor_boot ramdisk fragment,
+# INCLUDE_* folds that fragment into vendor_boot.img.
+BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT  := true
 BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true
 
 # ---------------------------------------------------------------------------
