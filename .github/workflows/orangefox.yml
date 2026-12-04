@@ -164,11 +164,29 @@ jobs:
             exit 1
           fi
 
+      - name: Add swap headroom for the Soong build
+        run: |
+          set -eux
+          free -h
+          nproc
+          # soong_build peaks around 8-10 GiB while it analyses Android.bp files.
+          # The hosted runner has 16 GiB and no swap, so the OOM killer can take
+          # down the runner agent itself - GitHub then reports the job as
+          # "The operation was canceled" instead of a build error. 8 GiB of swap
+          # absorbs the spike and turns it into a slow build instead of a dead job.
+          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: Build the ramdisk and repack the vendor_boot
         run: |
           set -eux
           cd "$SRC"
+          free -h
           bash device/lenovo/TB311XU/tools/build_vendor_boot.sh
+          free -h
           ccache --show-stats || true
           df -h /
 
@@ -181,7 +199,7 @@ jobs:
           ls -l
 
       - name: Upload the build logs on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: TB311XU-logs-${{ github.run_number }}
