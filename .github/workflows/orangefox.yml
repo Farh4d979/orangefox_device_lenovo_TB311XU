@@ -221,6 +221,8 @@ jobs:
           systemd-detect-virt || true
           df -h /
       - name: Build the ramdisk and repack the vendor_boot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           cd "$SRC"
