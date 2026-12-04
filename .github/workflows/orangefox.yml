@@ -171,26 +171,45 @@ jobs:
           free -h
           nproc
           swapon --show || true
-          # The runner image already has an active /swapfile (hence EROFS
-          # "Text file busy" when writing to it), so only add a second one,
-          # and tolerate every failure - swapon is often refused in containers.
-          if ! swapon --show 2>/dev/null | grep -q .; then
-            sudo fallocate -l 8G /swap2 2>/dev/null || \
-              sudo dd if=/dev/zero of=/swap2 bs=1M count=8192 2>/dev/null || true
-            if [ -f /swap2 ]; then
-              sudo chmod 600 /swap2 || true
-              sudo mkswap /swap2 || true
-              sudo swapon /swap2 || echo "W: swapon refused, continuing without extra swap"
-            fi
+          # soong_build wants 8-12 GiB while it analyses Android.bp, and the
+          # runner only has 16 GiB. When the burst exhausts RAM the kernel kills
+          # the runner agent, and GitHub surfaces that as SIGTERM to the step
+          # (exit status 143) plus "The operation was canceled" - it never says
+          # OOM. /swapfile is the image's own active swap device, so it cannot be
+          # rewritten (ETXTBSY "Text file busy"); add a SECOND swap file.
+          if [ ! -f /swap2 ]; then
+            sudo fallocate -l 12G /swap2 2>/dev/null || \
+              sudo dd if=/dev/zero of=/swap2 bs=1M count=12288 2>/dev/null || true
           fi
+          if [ -f /swap2 ]; then
+            sudo chmod 600 /swap2 || true
+            sudo mkswap /swap2 2>/dev/null || true
+            sudo swapon /swap2 2>/dev/null || \
+              echo "W: swapon refused, continuing without extra swap"
+          fi
+          # Prefer paging out over being killed.
+          sudo sysctl -w vm.swappiness=100 || true
           free -h
+          swapon --show || true
           df -h /
-
       - name: Build the ramdisk and repack the vendor_boot
         run: |
           set -eux
           cd "$SRC"
           free -h
+          # Leave evidence of what the step really consumes: if the job is
+          # killed mid-build, memtrace.log says whether RAM or swap ran out.
+          {
+            echo "cgroup memory.max: $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
+            echo "cgroup memory.events: $(tr '\n' ' ' </sys/fs/cgroup/memory.events 2>/dev/null || echo n/a)"
+          } > memtrace.log || true
+          ( while :; do
+              echo "=== $(date -u +%T) ===" >> memtrace.log
+              free -m >> memtrace.log 2>&1 || true
+              tr '\n' ' ' </sys/fs/cgroup/memory.events >> memtrace.log 2>/dev/null || true
+              echo >> memtrace.log
+              sleep 10
+            done ) &
           bash device/lenovo/TB311XU/tools/build_vendor_boot.sh
           free -h
           ccache --show-stats || true
@@ -205,11 +224,12 @@ jobs:
           ls -l
 
       - name: Upload the build logs on failure
-        if: failure() || cancelled()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: TB311XU-logs-${{ github.run_number }}
           path: |
+            memtrace.log
             out/verbose.log.gz
             out/soong.log
             out/error.log
