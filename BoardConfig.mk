@@ -145,10 +145,12 @@ BOARD_VENDOR_DLKMIMAGE_FILE_SYSTEM_TYPE  := erofs
 BOARD_ODM_DLKMIMAGE_FILE_SYSTEM_TYPE     := erofs
 BOARD_USERDATAIMAGE_FILE_SYSTEM_TYPE     := f2fs
 
+# No ODM partition on this device: odm_dlkm exists, odm does not, so
+# TARGET_COPY_OUT_ODM must stay at its default (otherwise board_config.mk
+# demands BOARD_PREBUILT_ODMIMAGE or BOARD_ODMIMAGE_FILE_SYSTEM_TYPE).
 TARGET_COPY_OUT_VENDOR      := vendor
 TARGET_COPY_OUT_PRODUCT     := product
 TARGET_COPY_OUT_SYSTEM_EXT  := system_ext
-TARGET_COPY_OUT_ODM         := odm
 TARGET_COPY_OUT_SYSTEM_DLKM := system_dlkm
 TARGET_COPY_OUT_VENDOR_DLKM := vendor_dlkm
 TARGET_COPY_OUT_ODM_DLKM    := odm_dlkm
