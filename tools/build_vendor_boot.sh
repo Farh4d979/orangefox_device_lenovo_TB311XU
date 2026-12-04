@@ -32,6 +32,14 @@ export FOX_BUILD_TYPE="${FOX_BUILD_TYPE:-Beta}"
 source build/envsetup.sh
 lunch twrp_TB311XU-bp2a-eng || lunch twrp_TB311XU-eng
 
+# soong_build is a Go program and takes ~8-10 GiB while it analyses the
+# Android.bp files.  Bound its heap growth (GOMEMLIMIT is Go's soft memory
+# limit, GOGC=50 makes it collect earlier) so a small runner without usable
+# swap is not OOM-killed mid-analysis - GitHub reports that as
+# "The operation was canceled", which looks like a cancelled build.
+export GOGC="${GOGC:-50}"
+export GOMEMLIMIT="${GOMEMLIMIT:-10GiB}"
+
 mka vendorbootimage -j"${JOBS}"
 
 echo "==> locating the built recovery ramdisk"

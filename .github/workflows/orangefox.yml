@@ -164,21 +164,27 @@ jobs:
             exit 1
           fi
 
-      - name: Add swap headroom for the Soong build
+      - name: Memory headroom for the Soong build
         run: |
-          set -eux
+          # Best effort: this step must never fail the job.
+          set -ux
           free -h
           nproc
-          # soong_build peaks around 8-10 GiB while it analyses Android.bp files.
-          # The hosted runner has 16 GiB and no swap, so the OOM killer can take
-          # down the runner agent itself - GitHub then reports the job as
-          # "The operation was canceled" instead of a build error. 8 GiB of swap
-          # absorbs the spike and turns it into a slow build instead of a dead job.
-          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          swapon --show || true
+          # The runner image already has an active /swapfile (hence EROFS
+          # "Text file busy" when writing to it), so only add a second one,
+          # and tolerate every failure - swapon is often refused in containers.
+          if ! swapon --show 2>/dev/null | grep -q .; then
+            sudo fallocate -l 8G /swap2 2>/dev/null || \
+              sudo dd if=/dev/zero of=/swap2 bs=1M count=8192 2>/dev/null || true
+            if [ -f /swap2 ]; then
+              sudo chmod 600 /swap2 || true
+              sudo mkswap /swap2 || true
+              sudo swapon /swap2 || echo "W: swapon refused, continuing without extra swap"
+            fi
+          fi
           free -h
+          df -h /
 
       - name: Build the ramdisk and repack the vendor_boot
         run: |
