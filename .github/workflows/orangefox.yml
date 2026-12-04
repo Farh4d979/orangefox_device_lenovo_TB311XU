@@ -42,6 +42,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    # The telemetry loop pushes samples to a branch; if the runner is killed the
+    # job log is lost, the branch is not.
+    permissions:
+      contents: write
     # GitHub-hosted jobs are hard-capped at 6h; fail earlier with a clear log.
     timeout-minutes: 350
     env:
@@ -50,7 +54,7 @@ jobs:
       FOX_BUILD_DEVICE: TB311XU
       FOX_VARIANT: ${{ inputs.variant || 'crypto' }}
       FOX_BUILD_TYPE: ${{ inputs.build_type || 'Beta' }}
-      JOBS: ${{ inputs.jobs || '4' }}
+      JOBS: ${{ inputs.jobs || '2' }}
 
     steps:
       - name: Reclaim disk space
@@ -189,6 +193,12 @@ jobs:
           fi
           # Prefer paging out over being killed.
           sudo sysctl -w vm.swappiness=100 || true
+          # Some tools size their heap from /proc/meminfo. That file can report
+          # the *host* (156 GiB) while the job is capped far below it, so the tool
+          # grows until the cgroup kills the whole job. Pin the JVMs to a figure
+          # that matches the runner.
+          echo 'JAVA_TOOL_OPTIONS=-XX:MaxRAM=12g' >> "$GITHUB_ENV"
+          echo '_JAVA_OPTIONS=-XX:MaxRAM=12g' >> "$GITHUB_ENV"
           free -h
           swapon --show || true
           df -h /
@@ -215,14 +225,34 @@ jobs:
           set -eux
           cd "$SRC"
           free -h
-          # Stream memory to the job log - a file is lost when the runner kills
-          # the job. The last samples before the kill show whether RAM or swap
-          # ran out, and which process was the biggest consumer.
-          # Watchdog + evidence stream. Two jobs:
-          #  - keep printing disk/RAM/top-process to the job log, so a kill
-          #    still leaves the last state behind;
-          #  - abort cleanly when the disk is nearly full. A clean abort gives
-          #    us the logs; a VM that dies of a full disk gives us nothing.
+          df -h /
+          # ---- telemetry that outlives the runner ----------------------------
+          # The job log is lost when the VM dies mid-step, so sample RAM, disk
+          # and the top RSS processes every minute and force-push them to the
+          # `telemetry` branch. Whatever killed the job is in the last commit.
+          TEL=/tmp/tel
+          rm -rf "$TEL"; mkdir -p "$TEL"
+          set +x
+          git -C "$TEL" init -q .
+          git -C "$TEL" config user.email "ci@orangefox.local"
+          git -C "$TEL" config user.name "orangefox-ci"
+          git -C "$TEL" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          set -x
+          ( while :; do
+              {
+                echo "=== $(date -u +%T) ==="
+                free -m
+                df -h / | tail -1
+                ps -eo rss,comm --sort=-rss | head -5
+                grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo || true
+              } >> "$TEL/trace.log" 2>&1 || true
+              tail -n 800 "$TEL/trace.log" > "$TEL/trace.tmp" 2>/dev/null && mv "$TEL/trace.tmp" "$TEL/trace.log"
+              git -C "$TEL" add trace.log >/dev/null 2>&1 || true
+              git -C "$TEL" commit -q -m "trace $(date -u +%T)" >/dev/null 2>&1 || true
+              git -C "$TEL" push -q -f origin HEAD:telemetry >/dev/null 2>&1 || true
+              sleep 60
+            done ) &
+          # ---- watchdog: keep memory/disk in the log, abort before the VM dies -
           bash device/lenovo/TB311XU/tools/build_vendor_boot.sh &
           BUILD_PID=$!
           ( while kill -0 "$BUILD_PID" 2>/dev/null; do
@@ -232,7 +262,7 @@ jobs:
               ps -eo rss,comm --sort=-rss | head -5 || true
               avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
               if [ "$avail_kb" -lt 4194304 ]; then
-                echo "E: less than 4 GiB free on / ($((avail_kb / 1024)) MiB) - aborting the build here so the log survives"
+                echo "E: less than 4 GiB free on / - aborting so the log survives"
                 kill -TERM "$BUILD_PID" 2>/dev/null || true
               fi
               sleep 20
@@ -241,7 +271,6 @@ jobs:
           free -h
           ccache --show-stats || true
           df -h /
-
       - name: Collect the flashing instructions and checksums
         run: |
           set -eux
