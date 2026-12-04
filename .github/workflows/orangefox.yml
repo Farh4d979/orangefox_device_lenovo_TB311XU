@@ -35,7 +35,9 @@ on:
 
 concurrency:
   group: orangefox-TB311XU-${{ github.ref }}
-  cancel-in-progress: true
+  # Never kill a running build: a 2 h compile that dies at 90% wastes 40+
+  # minutes of repo sync. Queue the newer run instead.
+  cancel-in-progress: false
 
 jobs:
   build:
