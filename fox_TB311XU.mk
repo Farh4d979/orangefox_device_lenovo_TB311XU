@@ -15,16 +15,15 @@ OF_HIDE_NOTCH          := 1
 OF_CLOCK_POS           := 1
 OF_USE_GREEN_LED       := 0
 
-# No vibration motor
-OF_NO_HAPTICS := 1
-
 # Battery level is read from sysfs: the recovery ships no health HAL VINTF
 # entry and no hwservicemanager, so GetBatteryInfo() would report a fake 100%.
 # The mm8013 fuel gauge registers /sys/class/power_supply/battery.
 OF_USE_LEGACY_BATTERY_SERVICES := 1
 
-# Virtual A/B device: there is no /cache and both slots share vendor_boot
-OF_VIRTUAL_AB_DEVICE := 1
+# Virtual A/B device: there is no /cache and both slots share vendor_boot.
+# This one is an environment flag: vendorsetup.sh exports FOX_VIRTUAL_AB_DEVICE,
+# and setting the old "OF_" spelling here is a hard build error in fox_12.1
+#   error: "OF_VIRTUAL_AB_DEVICE" is obsolete. Use "export FOX_VIRTUAL_AB_DEVICE=1"
 
 # Partition tools and dynamic partition helpers
 OF_ENABLE_ALL_PARTITION_TOOLS := 1

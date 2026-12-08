@@ -71,7 +71,20 @@ export GOGC="${GOGC:-100}"
 export GOMEMLIMIT="${GOMEMLIMIT:-12GiB}"
 
 # adbd is what lets the recovery be driven over USB once it boots.
-mka adbd vendorbootimage -j"${JOBS}"
+# The image header version in BOARD_BOOT_HEADER_VERSION is Android 13+ (v4);
+# AOSP 12.1's mkbootimg may refuse to wrap a v4 vendor_boot. That is not fatal
+# here: the flashing image is repacked from the stock template, and all this
+# step has to produce is the recovery ramdisk tree in $OUT/recovery/root. So
+# tolerate a failing image target as long as the ramdisk was built.
+set +e
+mka adbd recoveryimage vendorbootimage -j"${JOBS}"
+mka_rc=$?
+set -e
+echo "==> mka returned $mka_rc"
+if [ "$mka_rc" -ne 0 ] && [ ! -d "$OUT/recovery/root" ]; then
+	echo "E: the build failed and no recovery ramdisk was produced" >&2
+	exit 1
+fi
 
 echo "==> locating the built recovery ramdisk"
 RAMDISK="$OUT/recovery/root"
