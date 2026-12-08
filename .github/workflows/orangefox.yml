@@ -228,17 +228,27 @@ jobs:
           # the disk watchdog abort the build. /mnt is a separate, roomier mount
           # and is already declared in /etc/fstab as writable by the runner
           # user, so "fallocate" and "swapon" both work without sudo.
-          SWAPFILE=/mnt/fox-swapfile
           df -h /mnt || true
-          if [ ! -f "$SWAPFILE" ]; then
-            fallocate -l 16G "$SWAPFILE" 2>/dev/null || \
-              dd if=/dev/zero of="$SWAPFILE" bs=1M count=16384 status=none 2>/dev/null || true
-          fi
-          if [ -f "$SWAPFILE" ]; then
-            chmod 600 "$SWAPFILE" 2>/dev/null || true
-            mkswap "$SWAPFILE" 2>/dev/null || sudo mkswap "$SWAPFILE" 2>/dev/null || true
-            swapon "$SWAPFILE" 2>/dev/null || sudo swapon "$SWAPFILE" 2>/dev/null || \
-              echo "W: swapon refused, continuing without extra swap"
+          make_swap() {
+            f="$1"
+            if [ -f "$f" ]; then return 0; fi
+            sudo fallocate -l 16G "$f" 2>/dev/null || \
+              sudo dd if=/dev/zero of="$f" bs=1M count=16384 status=none 2>/dev/null || return 1
+            sudo chmod 600 "$f"
+            sudo mkswap "$f" >/dev/null 2>&1 || return 1
+            sudo swapon "$f" 2>/dev/null || return 1
+            return 0
+          }
+          # /mnt first: on this runner image it is an overlay mount, so both
+          # fallocate and dd there are refused in practice. Try it anyway (it
+          # costs nothing and is what we would prefer), verify that swapon
+          # really took effect, and fall back to a file on / only if it did not.
+          if make_swap /mnt/fox-swapfile; then
+            echo "extra swap: /mnt/fox-swapfile"
+          elif make_swap /fox-swapfile; then
+            echo "extra swap: /fox-swapfile (fallback, /mnt is not writable)"
+          else
+            echo "W: no extra swap could be set up, continuing without it"
           fi
           # Prefer paging out over being killed.
           sudo sysctl -w vm.swappiness=100 || true

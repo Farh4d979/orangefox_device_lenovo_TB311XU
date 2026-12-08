@@ -227,7 +227,13 @@ PLATFORM_VERSION             := 99.87.36
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
 PLATFORM_SECURITY_PATCH      := 2099-12-31
 VENDOR_SECURITY_PATCH        := $(PLATFORM_SECURITY_PATCH)
-BOARD_SHIPPING_API_LEVEL     := 34
+# The device really ships API 34, but this build is AOSP 12.1 (SDK 32) and
+# gen_build_prop rejects an image that claims to be newer than the framework
+# it was built from:
+#   error: ro.board.first_api_level(34) must be less than or equal to
+#          ro.build.version.sdk(32)
+# Nothing in recovery reads this property; keep the build self-consistent.
+BOARD_SHIPPING_API_LEVEL     := 32
 
 # The stock vbmeta chain cannot be reproduced (no Lenovo private key). Recovery
 # images are flashed with verification disabled, so no AVB footer is written.
