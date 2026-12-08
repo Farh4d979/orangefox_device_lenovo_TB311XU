@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       fox_branch:
-        description: OrangeFox manifest branch
+        description: OrangeFox manifest branch (orangefox_sync.sh --branch)
         required: true
-        default: fox_16.0
+        default: "12.1"
       build_type:
         description: FOX_BUILD_TYPE (Beta or Stable)
         required: true
@@ -29,7 +29,7 @@ on:
         required: true
         default: "4"
   push:
-    branches: [ fox_16.0 ]
+    branches: [ fox_12.1 ]
     paths-ignore:
       - "**.md"
 
@@ -54,7 +54,16 @@ jobs:
       FOX_BUILD_DEVICE: TB311XU
       FOX_VARIANT: ${{ inputs.variant || 'crypto' }}
       FOX_BUILD_TYPE: ${{ inputs.build_type || 'Beta' }}
-      JOBS: ${{ inputs.jobs || '2' }}
+      JOBS: ${{ inputs.jobs || '4' }}
+      # Ninja reads NINJA_ARGS itself, which bounds the compiler processes
+      # soong schedules as well as repo sync. 4 is what the runner has.
+      NINJA_ARGS: "-j4"
+      FOX_BRANCH: ${{ inputs.fox_branch || '12.1' }}
+      # fox_12.1 is a pre-Android-16 tree: no Android.bp product variables
+      # beyond PRODUCT_*, no 64-bit-only product config, no kernel-header
+      # v4 vendor_boot support. The extracted stock images live in prebuilt/.
+      TARGET_IS_64_BIT: "true"
+      TARGET_SUPPORTS_64_BIT_APPS: "true"
 
     steps:
       - name: Reclaim disk space
@@ -82,25 +91,35 @@ jobs:
           done
           df -h /
 
-      - name: Select a Java 21 JDK
+      - name: Select the JDK
         run: |
           set -eux
-          for d in /usr/lib/jvm/temurin-21-jdk-amd64 \
-                   /usr/lib/jvm/java-21-openjdk-amd64 \
-                   /usr/lib/jvm/zulu-21-amd64 \
-                   /usr/lib/jvm/msopenjdk-21-amd64; do
+          # fox_12.1 is Android 12.1: it wants JDK 11 (JDK 11 or 17 builds it;
+          # 21 does not). Prefer 11, fall back to 17, and refuse 21.
+          for d in /usr/lib/jvm/temurin-11-jdk-amd64 \
+                   /usr/lib/jvm/java-11-openjdk-amd64 \
+                   /usr/lib/jvm/zulu-11-amd64 \
+                   /usr/lib/jvm/msopenjdk-11-amd64 \
+                   /usr/lib/jvm/temurin-17-jdk-amd64 \
+                   /usr/lib/jvm/java-17-openjdk-amd64; do
             if [ -d "$d" ]; then
               echo "JAVA_HOME=$d" >> "$GITHUB_ENV"
               "$d/bin/java" -version
               exit 0
             fi
           done
-          echo "E: no JDK 21 on this runner - AOSP 16 needs one" >&2
+          echo "E: no JDK 11 or 17 on this runner - fox_12.1 needs one" >&2
           exit 1
 
-      - name: Install repo and sync the OrangeFox manifest
+      - name: Sync the OrangeFox source tree (orangefox_sync.sh)
         run: |
           set -eux
+          # OrangeFox only publishes 16.0 as a complete repo manifest. 12.1 and
+          # 14.1 are assembled by their sync script: it inits the TWRP minimal
+          # manifest for twrp-12.1, syncs it, patches the build system and the
+          # system/ repos, and clones vendor/recovery, bootable/recovery and the
+          # managed update_engine/zstd forks. That is the supported route; a
+          # plain "repo init -b fox_12.1" on Manifest.git 404s.
           mkdir -p "$HOME/bin"
           curl -fsSL -o "$HOME/bin/repo" \
             https://storage.googleapis.com/git-repo-downloads/repo
@@ -111,29 +130,39 @@ jobs:
           git config --global user.name "OrangeFox CI"
           git config --global user.email "orangefox@users.noreply.github.com"
           git config --global color.ui false
+          # repo writes its big object packs to TMPDIR (default /tmp, on the
+          # small root filesystem). Put them on the same disk as the tree.
+          mkdir -p "$(dirname "$SRC")/tmp"
+          export TMPDIR="$(dirname "$SRC")/tmp"
 
-          mkdir -p "$SRC"
-          cd "$SRC"
-          repo init --depth=1 --no-tags \
-            -u https://gitlab.com/OrangeFox/Manifest.git \
-            -b "${{ inputs.fox_branch || 'fox_16.0' }}"
+          mkdir -p "$(dirname "$SRC")"
+          cd "$(dirname "$SRC")"
+          rm -rf sync
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git
+          cd sync
+          chmod +x orangefox_sync.sh
 
-          # OrangeFox's twrp-default.xml already <include>s remove-minimal.xml,
-          # so the sync is minimal out of the box (600 AOSP projects dropped).
-          # Do NOT copy it into .repo/local_manifests as well: repo would then
-          # remove every project twice and abort with
-          #   remove-project element specifies non-existent project
-          grep -c '<remove-project' .repo/manifests/remove-minimal.xml
+          # The script must run as a non-root user: it inits repo, patches with
+          # GNU patch and clones device trees into the workspace, none of which
+          # is meant to leave root-owned files behind in a shared tree.
+          test "$(id -u)" -ne 0
 
-          # A flaky mirror must not cost the whole job
+          # --branch takes "12.1", not "fox_12.1". --path must be absolute.
           for attempt in 1 2 3; do
-            repo sync -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags \
-              && break
-            echo "W: repo sync attempt $attempt failed, retrying"
+            ./orangefox_sync.sh --branch 12.1 --path "$SRC" && break
+            echo "W: orangefox_sync attempt $attempt failed, retrying"
             sleep 30
           done
+
+          cat "$PWD"/fox_12.1_manifest.sav
+          # fox_12.1 is AOSP 12.1: there is no core_64_bit_only.mk, and
+          # virtual_ab_ota/compression.mk does not exist under that name.
+          test -f "$SRC/build/envsetup.sh"
+          test -d "$SRC/vendor/recovery"
+          test -d "$SRC/bootable/recovery"
           df -h /
-          du -sh .repo 2>/dev/null || true
+          df -h /mnt
+          du -sh "$SRC/.repo" 2>/dev/null || true
 
       - name: Clone this device tree
         run: |
@@ -175,20 +204,25 @@ jobs:
           free -h
           nproc
           swapon --show || true
-          # soong_build wants 8-12 GiB while it analyses Android.bp, and the
-          # runner only has 16 GiB. When the burst exhausts RAM the kernel kills
-          # the runner agent, and GitHub surfaces that as SIGTERM to the step
-          # (exit status 143) plus "The operation was canceled" - it never says
-          # OOM. /swapfile is the image's own active swap device, so it cannot be
-          # rewritten (ETXTBSY "Text file busy"); add a SECOND swap file.
-          if [ ! -f /swap2 ]; then
-            sudo fallocate -l 8G /swap2 2>/dev/null || \
-              sudo dd if=/dev/zero of=/swap2 bs=1M count=8192 2>/dev/null || true
+          # soong_build takes 8-12 GiB while it analyses the build files, and
+          # when that burst exhausts RAM the kernel kills the runner agent -
+          # GitHub reports that as SIGTERM (exit 143) and never says OOM.
+          #
+          # The swap file goes on /mnt, not /: / holds the source tree and the
+          # multi-GiB out/ directory, and an 8-16 GiB file there is what makes
+          # the disk watchdog abort the build. /mnt is a separate, roomier mount
+          # and is already declared in /etc/fstab as writable by the runner
+          # user, so "fallocate" and "swapon" both work without sudo.
+          SWAPFILE=/mnt/fox-swapfile
+          df -h /mnt || true
+          if [ ! -f "$SWAPFILE" ]; then
+            fallocate -l 16G "$SWAPFILE" 2>/dev/null || \
+              dd if=/dev/zero of="$SWAPFILE" bs=1M count=16384 status=none 2>/dev/null || true
           fi
-          if [ -f /swap2 ]; then
-            sudo chmod 600 /swap2 || true
-            sudo mkswap /swap2 2>/dev/null || true
-            sudo swapon /swap2 2>/dev/null || \
+          if [ -f "$SWAPFILE" ]; then
+            chmod 600 "$SWAPFILE" 2>/dev/null || true
+            mkswap "$SWAPFILE" 2>/dev/null || sudo mkswap "$SWAPFILE" 2>/dev/null || true
+            swapon "$SWAPFILE" 2>/dev/null || sudo swapon "$SWAPFILE" 2>/dev/null || \
               echo "W: swapon refused, continuing without extra swap"
           fi
           # Prefer paging out over being killed.

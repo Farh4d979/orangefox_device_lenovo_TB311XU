@@ -7,8 +7,9 @@
 # build_vendor_boot.sh - build the OrangeFox recovery ramdisk and merge it into
 # the stock Lenovo TB311XU vendor_boot image.
 #
-# Run this from the root of a synced OrangeFox (fox_16.0) tree with this device
-# tree at device/lenovo/TB311XU.  It is what the GitHub Actions workflow calls.
+# Run this from the root of a synced OrangeFox (fox_12.1, via orangefox_sync.sh)
+# tree with this device tree at device/lenovo/TB311XU.  It is what the GitHub
+# Actions workflow calls.
 #
 # Requires: an AOSP/OrangeFox tree, python3, lz4, the usual build packages.
 #
@@ -30,17 +31,20 @@ export FOX_VARIANT="${FOX_VARIANT:-crypto}"
 export FOX_BUILD_TYPE="${FOX_BUILD_TYPE:-Beta}"
 
 source build/envsetup.sh
-lunch twrp_TB311XU-bp2a-eng || lunch twrp_TB311XU-eng
+# fox_12.1 predates the bp2a product-variant suffix, so the plain -eng combo is
+# the one that exists there; keep bp2a as a fallback for fox_16.0 trees.
+lunch twrp_TB311XU-eng || lunch twrp_TB311XU-bp2a-eng
 
-# soong_build is a Go program and takes ~8-10 GiB while it analyses the
-# Android.bp files.  Bound its heap growth (GOMEMLIMIT is Go's soft memory
-# limit, GOGC=50 makes it collect earlier) so a small runner without usable
-# swap is not OOM-killed mid-analysis - GitHub reports that as
-# "The operation was canceled", which looks like a cancelled build.
-export GOGC="${GOGC:-25}"
-export GOMEMLIMIT="${GOMEMLIMIT:-6GiB}"
+# soong_build is a Go program and takes ~8-12 GiB while it analyses the build
+# files.  Leave GOGC at its default: capping it hard makes the collector run
+# continuously over a heap it cannot shrink, and the build then stops making
+# progress without ever failing.  GOMEMLIMIT is a soft ceiling that keeps the
+# spike from being OOM-killed; it only bites when the heap really is too big.
+export GOGC="${GOGC:-100}"
+export GOMEMLIMIT="${GOMEMLIMIT:-12GiB}"
 
-mka vendorbootimage -j"${JOBS}"
+# adbd is what lets the recovery be driven over USB once it boots.
+mka adbd vendorbootimage -j"${JOBS}"
 
 echo "==> locating the built recovery ramdisk"
 RAMDISK="$OUT/recovery/root"

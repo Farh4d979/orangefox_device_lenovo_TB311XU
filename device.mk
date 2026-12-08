@@ -8,7 +8,10 @@ DEVICE_PATH := device/lenovo/TB311XU
 
 # Base product: 64-bit only recovery (every vendor blob is arm64)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
-$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
+# core_64_bit_only.mk only exists from Android 13 on. fox_12.1 is AOSP 12.1,
+# where the file is absent, so guard it: a plain inherit-product of a missing
+# makefile is a hard build error ("Cannot find product makefile").
+$(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 
 # Virtual A/B with compression. Besides the ro.virtual_ab.* properties this
 # places snapuserd and its dependencies in the vendor ramdisk, which
