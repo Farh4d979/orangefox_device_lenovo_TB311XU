@@ -46,13 +46,13 @@ if ! type lunch >/dev/null 2>&1; then
 	exit 1
 fi
 
-# fox_12.1 predates the bp2a product-variant suffix, so the plain -eng combo is
-# the one that exists there; keep bp2a as a fallback for fox_16.0 trees.
+# fox_12.1 parses "product-variant", so the plain -eng combo is the one it
+# accepts (see the note in AndroidProducts.mk about the bp2a spelling).
 set +e
 lunch twrp_TB311XU-eng
 lunch_rc=$?
 if [ "$lunch_rc" -ne 0 ]; then
-	lunch twrp_TB311XU-bp2a-eng
+	lunch twrp_TB311XU-userdebug
 	lunch_rc=$?
 fi
 set -e
