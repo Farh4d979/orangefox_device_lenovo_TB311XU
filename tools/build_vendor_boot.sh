@@ -16,7 +16,10 @@
 set -eo pipefail
 
 JOBS="${JOBS:-$(nproc)}"
-OUT="out/target/product/TB311XU"
+# Do NOT define OUT (or OUT_DIR) here: envsetup.sh exports its own OUT for the
+# product, and a stale value of ours would be inherited as OUT_DIR, which makes
+# the whole tree land in out/target/product/TB311XU/target/product/TB311XU.
+# lunch sets ANDROID_PRODUCT_OUT instead; use that below.
 TREE="device/lenovo/TB311XU"
 TOOL="$TREE/tools/vendor_boot_tool.py"
 
@@ -56,7 +59,8 @@ if [ "$lunch_rc" -ne 0 ]; then
 	lunch_rc=$?
 fi
 set -e
-echo "==> lunch rc=$lunch_rc TARGET_PRODUCT=${TARGET_PRODUCT:-<unset>}"
+OUT="${ANDROID_PRODUCT_OUT:-out/target/product/TB311XU}"
+echo "==> lunch rc=$lunch_rc TARGET_PRODUCT=${TARGET_PRODUCT:-<unset>} OUT=$OUT"
 if [ "$lunch_rc" -ne 0 ]; then
 	echo "E: lunch failed for twrp_TB311XU" >&2
 	exit 1

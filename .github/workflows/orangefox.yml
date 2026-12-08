@@ -335,10 +335,20 @@ jobs:
       - name: Collect the flashing instructions and checksums
         run: |
           set -eux
-          cd "$SRC/out/target/product/TB311XU"
-          cp "$SRC/device/lenovo/TB311XU/FLASH.txt" FLASH.txt
-          cat vendor_boot_orangefox.img.sha256
-          ls -l
+          # Do not assume the product out dir: envsetup decides where the tree
+          # lives, and a wrong OUT there once nested it one level deeper. Find
+          # the image wherever the build actually put it and stage everything in
+          # one flat directory for the upload step.
+          mkdir -p "$SRC/artifacts"
+          img="$(find "$SRC/out" -name vendor_boot_orangefox.img -type f | head -n 1)"
+          test -n "$img"
+          echo "image: $img"
+          cp "$img" "$SRC/artifacts/"
+          cp "$img.sha256" "$SRC/artifacts/" 2>/dev/null || \
+            sha256sum "$img" | awk '{print $1}' > "$SRC/artifacts/vendor_boot_orangefox.img.sha256"
+          cp "$SRC/device/lenovo/TB311XU/FLASH.txt" "$SRC/artifacts/FLASH.txt"
+          cat "$SRC/artifacts/vendor_boot_orangefox.img.sha256"
+          ls -l "$SRC/artifacts"
 
       - name: Upload the build logs on failure
         if: always()
@@ -346,11 +356,12 @@ jobs:
         with:
           name: TB311XU-logs-${{ github.run_number }}
           path: |
-            memtrace.log
-            out/verbose.log.gz
-            out/soong.log
-            out/error.log
-            out/soong/soong_build.html
+            ${{ env.SRC }}/out/verbose.log.gz
+            ${{ env.SRC }}/out/soong.log
+            ${{ env.SRC }}/out/error.log
+            ${{ env.SRC }}/out/soong/soong_build.html
+            ${{ env.SRC }}/artifacts/*.sha256
+            ${{ env.SRC }}/memtrace.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -358,10 +369,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: OrangeFox-TB311XU-${{ inputs.build_type || 'Beta' }}-${{ github.run_number }}
+          # The source tree lives outside the workspace, so these must be
+          # absolute: a relative "out/..." resolves under $GITHUB_WORKSPACE and
+          # silently matches nothing.
           path: |
-            out/target/product/TB311XU/vendor_boot_orangefox.img
-            out/target/product/TB311XU/vendor_boot_orangefox.img.sha256
-            out/target/product/TB311XU/FLASH.txt
+            ${{ env.SRC }}/artifacts/vendor_boot_orangefox.img
+            ${{ env.SRC }}/artifacts/vendor_boot_orangefox.img.sha256
+            ${{ env.SRC }}/artifacts/FLASH.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
