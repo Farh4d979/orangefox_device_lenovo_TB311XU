@@ -181,9 +181,13 @@ jobs:
           cd "$SRC"
           TOKEN="${{ secrets.GITHUB_TOKEN }}"
           mkdir -p device/lenovo
-          git clone --depth=1 \
+          # Without -b this clones the repository's *default* branch, not the
+          # branch the run was started from, so a failing build keeps using the
+          # old tree and the fix under test is never actually loaded.
+          git clone --depth=1 -b "${{ github.ref_name }}" \
             "https://x-access-token:$TOKEN@github.com/${{ github.repository }}.git" \
             device/lenovo/TB311XU
+          git -C device/lenovo/TB311XU log --oneline -1
           ls -l device/lenovo/TB311XU
 
       - name: Self test the vendor_boot tooling
