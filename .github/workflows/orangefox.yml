@@ -148,11 +148,22 @@ jobs:
           test "$(id -u)" -ne 0
 
           # --branch takes "12.1", not "fox_12.1". --path must be absolute.
+          # "for ... do cmd && break; done" exits 0 even when every attempt
+          # failed, because the last statement of the loop is "sleep". Track
+          # success explicitly or a broken sync turns into a build failure.
+          sync_ok=0
           for attempt in 1 2 3; do
-            ./orangefox_sync.sh --branch 12.1 --path "$SRC" && break
+            if ./orangefox_sync.sh --branch 12.1 --path "$SRC"; then
+              sync_ok=1
+              break
+            fi
             echo "W: orangefox_sync attempt $attempt failed, retrying"
             sleep 30
           done
+          if [ "$sync_ok" != "1" ]; then
+            echo "E: orangefox_sync.sh failed 3 times" >&2
+            exit 1
+          fi
 
           cat "$PWD"/fox_12.1_manifest.sav
           # fox_12.1 is AOSP 12.1: there is no core_64_bit_only.mk, and

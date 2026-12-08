@@ -30,10 +30,37 @@ export FOX_BUILD_DEVICE="TB311XU"
 export FOX_VARIANT="${FOX_VARIANT:-crypto}"
 export FOX_BUILD_TYPE="${FOX_BUILD_TYPE:-Beta}"
 
+# OrangeFox patches envsetup.sh so that it ends with orangefox_envsetup,
+# whose last statement is a "[ -s .../xsd/vts/Android.mk ] && echo" test.
+# When that file is absent or empty the sourced file returns 1, and under
+# "set -e" the build dies silently right after vendorsetup prints
+# "Detected build device". Tolerate the exit status of the source.
+set +e
 source build/envsetup.sh
+envsetup_rc=$?
+set -e
+echo "==> envsetup.sh returned $envsetup_rc (ignored)"
+
+if ! type lunch >/dev/null 2>&1; then
+	echo "E: envsetup.sh did not define lunch()" >&2
+	exit 1
+fi
+
 # fox_12.1 predates the bp2a product-variant suffix, so the plain -eng combo is
 # the one that exists there; keep bp2a as a fallback for fox_16.0 trees.
-lunch twrp_TB311XU-eng || lunch twrp_TB311XU-bp2a-eng
+set +e
+lunch twrp_TB311XU-eng
+lunch_rc=$?
+if [ "$lunch_rc" -ne 0 ]; then
+	lunch twrp_TB311XU-bp2a-eng
+	lunch_rc=$?
+fi
+set -e
+echo "==> lunch rc=$lunch_rc TARGET_PRODUCT=${TARGET_PRODUCT:-<unset>}"
+if [ "$lunch_rc" -ne 0 ]; then
+	echo "E: lunch failed for twrp_TB311XU" >&2
+	exit 1
+fi
 
 # soong_build is a Go program and takes ~8-12 GiB while it analyses the build
 # files.  Leave GOGC at its default: capping it hard makes the collector run
