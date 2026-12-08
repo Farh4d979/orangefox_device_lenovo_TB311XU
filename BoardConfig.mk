@@ -107,12 +107,15 @@ BOARD_HAS_LARGE_FILESYSTEM           := true
 BOARD_SUPER_PARTITION_SIZE           := 11811160064
 BOARD_SUPER_PARTITION_GROUPS         := lenovo_dynamic_partitions
 BOARD_LENOVO_DYNAMIC_PARTITIONS_SIZE := 11809062912
+# system_dlkm is an Android 13+ logical partition. AOSP 12.1 has no such
+# partition and rejects it outright while parsing the board:
+#   BOARD_LENOVO_DYNAMIC_PARTITIONS_PARTITION_LIST contains invalid
+#   partition name system_dlkm
 BOARD_LENOVO_DYNAMIC_PARTITIONS_PARTITION_LIST := \
     system \
     system_ext \
     product \
     vendor \
-    system_dlkm \
     vendor_dlkm \
     odm_dlkm
 
@@ -128,7 +131,6 @@ AB_OTA_PARTITIONS += \
     odm_dlkm \
     product \
     system \
-    system_dlkm \
     system_ext \
     vendor \
     vendor_dlkm
