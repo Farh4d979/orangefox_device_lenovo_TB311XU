@@ -27,6 +27,7 @@
 import argparse
 import json
 import os
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -58,6 +59,98 @@ REQUIRED = [
     b"first_stage_ramdisk/fstab.mt8786",
     b"system/lib64/libchrome.so",
 ]
+
+
+def cpio_files(cpio):
+    """Yield (name, mode, body) for every entry of a newc archive.
+
+    Resynchronise on the next magic instead of trusting the padding: the
+    MediaTek mkbootfs archives in the stock image do not pad file data, and a
+    body read 1-3 bytes early is a silently corrupted file.
+    """
+    pos = 0
+    while True:
+        i = cpio.find(b"070701", pos)
+        if i < 0:
+            return
+        try:
+            mode = int(cpio[i + 14:i + 22], 16)
+            size = int(cpio[i + 54:i + 62], 16)
+            namesize = int(cpio[i + 94:i + 102], 16)
+        except ValueError:
+            pos = i + 6
+            continue
+        if not 0 < namesize < 1024:
+            pos = i + 6
+            continue
+        name = cpio[i + 110:i + 110 + namesize - 1]
+        body_start = i + 110 + namesize
+        body_start += (4 - body_start % 4) % 4
+        yield name, mode, cpio[body_start:body_start + size]
+        pos = body_start + size
+
+
+def elf_needed(body):
+    """Return the DT_NEEDED sonames of an ELF image, or None if it is not ELF."""
+    if len(body) < 64 or body[:4] != b"\x7fELF":
+        return None
+    cls, data = body[4], body[5]
+    if cls not in (1, 2) or data not in (1, 2):
+        return None
+    en = "<" if data == 1 else ">"
+    try:
+        if cls == 2:
+            phoff = struct.unpack_from(en + "Q", body, 32)[0]
+            phentsize = struct.unpack_from(en + "H", body, 54)[0]
+            phnum = struct.unpack_from(en + "H", body, 56)[0]
+        else:
+            phoff = struct.unpack_from(en + "I", body, 28)[0]
+            phentsize = struct.unpack_from(en + "H", body, 42)[0]
+            phnum = struct.unpack_from(en + "H", body, 44)[0]
+        word = "Q" if cls == 2 else "I"
+        loads, dyn = [], None
+        for k in range(phnum):
+            o = phoff + k * phentsize
+            ptype = struct.unpack_from(en + "I", body, o)[0]
+            poff = struct.unpack_from(en + word, body, o + (8 if cls == 2 else 4))[0]
+            pvaddr = struct.unpack_from(en + word, body, o + (16 if cls == 2 else 8))[0]
+            pfilesz = struct.unpack_from(en + word, body, o + (32 if cls == 2 else 16))[0]
+            if ptype == 1:
+                loads.append((pvaddr, poff, pfilesz))
+            elif ptype == 2:
+                dyn = (poff, pfilesz)
+        if dyn is None:
+            return []
+        entsz = 16 if cls == 2 else 8
+
+        def vaddr_to_off(addr):
+            for va, off, size in loads:
+                if va <= addr < va + size:
+                    return off + (addr - va)
+            return None
+
+        strtab_off, needed = None, []
+        for k in range(dyn[1] // entsz):
+            o = dyn[0] + k * entsz
+            tag = struct.unpack_from(en + ("q" if cls == 2 else "i"), body, o)[0]
+            val = struct.unpack_from(en + word, body, o + entsz // 2)[0]
+            if tag == 0:
+                break
+            if tag == 5:
+                strtab_off = vaddr_to_off(val)
+            elif tag == 1:
+                needed.append(val)
+        if strtab_off is None:
+            return []
+        out = []
+        for val in needed:
+            start = strtab_off + val
+            end = body.find(b"\x00", start)
+            if end > start:
+                out.append(body[start:end].decode("utf-8", "replace"))
+        return out
+    except struct.error:
+        return []
 
 
 def cpio_entries(cpio):
@@ -203,6 +296,26 @@ def main():
 
     # The recovery binary must really be there, not just its directory
     check(b"system/bin/recovery" in set(names), "ramdisk contains the recovery binary")
+
+    # Every library an ELF in the ramdisk asks for has to be in the ramdisk.
+    # Nothing links them at runtime, so a trimmed library only shows up as
+    # "CANNOT LINK EXECUTABLE ... not found" on the device, behind a splash
+    # logo, minutes after flashing.  Check the whole graph here instead.
+    files = {n.decode("utf-8", "replace"): body
+             for n, mode, body in cpio_files(cpio)}
+    libs = set()
+    for n in files:
+        if "/lib" in n or n.startswith("lib/"):
+            libs.add(n.rsplit("/", 1)[-1])
+    missing = {}
+    for n, body in files.items():
+        for lib in elf_needed(body) or []:
+            if lib not in libs:
+                missing.setdefault(lib, []).append(n)
+    detail = "; ".join("%s <- %s" % (lib, ", ".join(u[:2]))
+                       for lib, u in sorted(missing.items())[:4])
+    check(not missing, "every DT_NEEDED library resolves%s"
+          % ("" if not missing else " (missing %d: %s)" % (len(missing), detail)))
 
     # --------------------------------------------------------------- AVB footer
     sf = stock.avb_footer()

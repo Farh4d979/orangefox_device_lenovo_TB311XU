@@ -45,10 +45,27 @@ DROP_FILES = [
     'system/bin/update_engine_sideload',
     'system/bin/snapuserd',
     'system/bin/keystore2',
-    # only used by the sideload stack above
-    'system/lib64/libicui18n.so',
-    'system/lib64/libicuuc.so',
+    # lpdump/lpdumpd are CLI tools that no part of the recovery UI or of the
+    # boot ever runs; dropping the pair and their two libraries also removes
+    # the only consumer of libprotobuf-cpp-full.so below.
+    'system/bin/lpdump',
+    'system/bin/lpdumpd',
+    'system/lib64/liblpdump.so',
+    'system/lib64/liblpdump_interface-cpp.so',
+    'system/etc/init/lpdumpd.rc',
+    # This target never built libopenaes.so, so /system/bin/openaes can never
+    # run (the DT_NEEDED closure check in verify_vendor_boot.py flags it).
+    'system/bin/openaes',
+    # Only lpdumpd linked this (2.1 MiB); nothing else in the tree does.
     'system/lib64/libprotobuf-cpp-full.so',
+    # Do NOT drop libicui18n.so / libicuuc.so / libchrome.so.  A DT_NEEDED
+    # closure walk over the packed ramdisk shows they are reachable from
+    # /system/bin/recovery (libandroidicu -> libicui18n/libicuuc, and
+    # libtar.so -> libchrome.so), so dropping them makes the binary die with
+    # 'CANNOT LINK EXECUTABLE ... library "libchrome.so" not found' and the
+    # recovery restarts in a loop behind the splash logo (2026-12-10 build).
+    # The recovery UI never gets far enough to run the OTA code that made
+    # these look unused.
     # Do NOT drop libchrome.so: libtar.so lists it in DT_NEEDED, and
     # /system/bin/recovery links libtar, so dropping it makes the binary die
     # with 'CANNOT LINK EXECUTABLE "/system/bin/recovery": library

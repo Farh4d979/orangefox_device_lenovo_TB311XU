@@ -628,9 +628,14 @@ def _cpio_entries(data):
             pos = i + 6
             continue
         name = data[i + 110:i + 110 + nsize - 1].decode("utf-8", "surrogateescape")
-        body = data[i + 110 + nsize:i + 110 + nsize + fsize]
+        # The name is followed by padding to a 4-byte boundary; getting this
+        # wrong shifts every file body by 1-3 bytes (a corrupted fstab is
+        # silently written and first-stage init cannot parse it).
+        body_start = i + 110 + nsize
+        body_start += (4 - body_start % 4) % 4
+        body = data[body_start:body_start + fsize]
         yield name, mode, body
-        pos = i + 110 + nsize + fsize
+        pos = body_start + fsize
 
 
 def cmd_seed_fstab(args):
@@ -659,19 +664,33 @@ def cmd_seed_fstab(args):
     wanted = args.prefix
     seeded = []
     for name, mode, body in _cpio_entries(data):
-        if not name.startswith(wanted) or name.endswith("/"):
+        if not name.startswith(wanted) or name == "TRAILER!!!":
             continue
         dest = os.path.join(args.root, name)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "wb") as f:
-            f.write(body)
-        os.chmod(dest, mode & 0o7777)
-        seeded.append((name, len(body)))
+        fmt = mode & 0o170000
+        if fmt == 0o040000:                      # directory
+            os.makedirs(dest, exist_ok=True)
+            seeded.append((name + "/", -1))
+        elif fmt == 0o120000:                    # symlink
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if os.path.lexists(dest):
+                os.remove(dest)
+            os.symlink(body.decode("utf-8", "surrogateescape"), dest)
+            seeded.append((name, len(body)))
+        else:                                    # regular file
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(body)
+            os.chmod(dest, mode & 0o7777)
+            seeded.append((name, len(body)))
 
     if not seeded:
         raise SystemExit("E: the stock RECOVERY fragment has no %s* entries" % wanted)
     for name, size in seeded:
-        print("    seeded %-48s %d bytes" % (name, size))
+        if size < 0:
+            print("    seeded %-48s (directory)" % name)
+        else:
+            print("    seeded %-48s %d bytes" % (name, size))
 
 
 def main():
