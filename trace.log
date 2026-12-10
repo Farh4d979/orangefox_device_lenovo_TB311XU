@@ -504,3 +504,25 @@ MemTotal:       16372436 kB
 MemAvailable:   12734036 kB
 SwapTotal:      19922936 kB
 SwapFree:       19921912 kB
+++ date -u +%T
++ echo '=== 08:04:48 ==='
+=== 08:04:48 ===
++ free -m
+               total        used        free      shared  buff/cache   available
+Mem:           15988        3002         669          52       12316       12587
+Swap:          19455           1       19454
++ tail -1
++ df -h /
+/dev/root       146G   80G   66G  55% /
++ head -5
++ ps -eo rss,comm --sort=-rss
+  RSS COMMAND
+1961156 ninja
+157032 soong_ui
+139064 Runner.Worker
+122772 provjobd1097976
++ grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+MemTotal:       16372436 kB
+MemAvailable:   12888952 kB
+SwapTotal:      19922936 kB
+SwapFree:       19921912 kB
