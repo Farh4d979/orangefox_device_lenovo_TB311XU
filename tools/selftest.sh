@@ -32,9 +32,13 @@ mkdir -p "$WORK/root"
 ( cd "$WORK/root" && cpio -idmu --no-absolute-filenames --quiet < "$WORK/unpacked/1_recovery_recovery.cpio" )
 echo "    $(find "$WORK/root" | wc -l) filesystem entries"
 
-echo "==> repacking"
+echo "==> repacking, keeping the stock PLATFORM fragment"
+# --keep-platform is what the real build uses: slot 1 is first stage init's
+# vendor ramdisk and is unpacked on every boot, so a recovery ramdisk must only
+# ever replace slot 2.
 python3 "$TOOL" repack --stock "$STOCK" \
     --recovery-ramdisk "$WORK/root" \
+    --keep-platform \
     --compress lz4 \
     --out "$WORK/vendor_boot_repacked.img"
 
