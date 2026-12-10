@@ -4,3 +4,4 @@
 *.log
 *.cpio
 *.lz4
+__pycache__/

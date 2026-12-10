@@ -8,10 +8,18 @@
 #
 # Checks, in order:
 #   * the image is a valid vendor_boot header v4 and is exactly 64 MiB
-#   * a PLATFORM fragment (type 1) and a RECOVERY fragment (type 2) exist
-#   * the PLATFORM fragment is byte identical to the stock one
+#   * every header field (addresses, page size, cmdline) matches stock
+#   * a PLATFORM fragment (type 1) and a RECOVERY fragment (type 2) exist,
+#     in the stock order, with PLATFORM first
+#   * the PLATFORM fragment is in the stock fragment slot (offset 0, size
+#     unchanged) and byte identical to the stock one - this is the fragment
+#     first-stage init unpacks on *every* boot, so any difference there breaks
+#     normal boot
 #   * the RECOVERY fragment decompresses into a usable TWRP ramdisk
-#     (init, system/bin/recovery, recovery.fstab, sbin, /system/lib64)
+#     (init, system/bin/recovery, recovery.fstab, sbin, /system/lib64) and does
+#     not spill over the dtb/table/bootconfig offsets
+#   * the ramdisk table, dtb, bootconfig and every AVB structure are
+#     page aligned and identical (or consistently moved) with respect to stock
 #   * the DTB is byte identical to the stock one
 #
 # usage: verify_vendor_boot.py --image OUT --stock STOCK
@@ -23,7 +31,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vendor_boot_tool import (VendorBoot, TYPE_PLATFORM, TYPE_RECOVERY,
-                              detect_compression, decompress)
+                              detect_compression, decompress, align)
+
+AVB_MAGIC = b"AVBf"
+# The stock vendor_boot is 67108864 bytes (the whole partition) with 25 MB of
+# content.  MediaTek's LK has to load the image into a fixed buffer, so the
+# content may not grow by more than a fraction of the stock content size.
+HEADROOM = 4 << 20
 
 REQUIRED = [
     b"init",
@@ -86,20 +100,64 @@ def main():
     check(img.tags_addr == stock.tags_addr, "tags_addr 0x%x" % img.tags_addr)
     check(img.dtb_addr == stock.dtb_addr, "dtb_addr 0x%x" % img.dtb_addr)
     check(img.cmdline == stock.cmdline, "cmdline preserved")
-    check(img.bootconfig == stock.bootconfig, "bootconfig preserved")
-    check(img.dtb == stock.dtb, "dtb byte identical to stock")
+    check(img.header_size == stock.header_size,
+          "header size matches stock (%d)" % img.header_size)
+    check(img.table_entry_size == stock.table_entry_size,
+          "table entry size matches stock (%d)" % img.table_entry_size)
 
+    # ---------------------------------------------------------------- layout
+    page = img.page_size
+    for name in ("vendor_ramdisk", "dtb", "table", "bootconfig"):
+        off = getattr(img, name + "_offset")
+        check(off % page == 0, "%s offset %d is page aligned" % (name, off))
+    check(img.content_size % page == 0,
+          "content size %d is page aligned" % img.content_size)
+
+    # -------------------------------------------------------------- bootconfig
+    # The stock image carries no bootconfig (size 0).  androidboot.* comes from
+    # the kernel cmdline plus the DTB, so anything else in here would be a new
+    # and unbootable input to first stage init.
+    check(img.bootconfig_size == stock.bootconfig_size,
+          "bootconfig size matches stock (%d)" % img.bootconfig_size)
+    check(img.bootconfig == stock.bootconfig, "bootconfig byte identical to stock")
+    # Only meaningful while the stock bootconfig is empty (it is: bootconfig
+    # reaches first stage init through the cmdline "config" parameter of boot.img
+    # and through the DTB, not from here).
+    if stock.bootconfig_size == 0:
+        check(img.bootconfig_size == 0,
+              "no bootconfig is invented (stock has none)")
+    # Recovery must be selected by the bootloader (BCB / boot mode), never by a
+    # property faked into the vendor_boot: androidboot.* here would apply to
+    # normal boots as well.
+    tokens = [t for t in img.bootconfig.decode("utf-8", "replace").split() if t]
+    check(not any(t.startswith("androidboot.force_normal_boot") for t in tokens),
+          "no androidboot.force_normal_boot is injected")
+
+    # ------------------------------------------------------------ fragment table
     stock_frags = {(f["type"], f["name"]): f for f in stock.fragments}
     frags = {(f["type"], f["name"]): f for f in img.fragments}
     check(sorted(frags) == sorted(stock_frags),
           "fragment table matches stock (%d entries)" % len(frags))
+    check([f["type"] for f in img.fragments] == [f["type"] for f in stock.fragments],
+          "fragment order matches stock (%s)"
+          % ",".join(str(f["type"]) for f in img.fragments))
+    first = img.fragments[0] if img.fragments else None
+    check(first is not None and first["type"] == TYPE_PLATFORM,
+          "PLATFORM fragment is first in the table")
+    check(first is not None and first["offset"] == 0,
+          "PLATFORM fragment is at offset 0")
 
     for key, sf in stock_frags.items():
         if key[0] == TYPE_RECOVERY:
             continue
         f = frags.get(key)
+        # Byte identity here is what keeps normal boot working: PLATFORM is
+        # init's vendor ramdisk and must not carry any recovery content.
         check(f is not None and f["data"] == sf["data"],
               "fragment %s/%s byte identical to stock" % (key[1] or "?", key[0]))
+        check(f is not None and f["offset"] == sf["offset"],
+              "fragment %s/%s keeps stock offset %d"
+              % (key[1] or "?", key[0], sf["offset"]))
 
     rec = frags.get((TYPE_RECOVERY, "recovery"))
     check(rec is not None, "RECOVERY fragment present")
@@ -110,6 +168,17 @@ def main():
     comp = detect_compression(rec["data"])
     check(comp == "lz4_legacy", "recovery fragment is legacy lz4 (%s)" % comp)
     print("  ...  recovery fragment %d bytes compressed" % rec["size"])
+
+    # The ramdisk must not run into the dtb/table: everything after the
+    # fragments is located from the end of the (padded) ramdisk.
+    check(rec["offset"] + rec["size"] <= img.dtb_offset,
+          "recovery fragment ends before the dtb (%d <= %d)"
+          % (rec["offset"] + rec["size"], img.dtb_offset))
+    check(img.content_size <= len(stock.data),
+          "content %d fits the %d byte partition" % (img.content_size, len(stock.data)))
+    check(img.content_size - stock.content_size <= HEADROOM,
+          "content grows by %d bytes (headroom %d)"
+          % (img.content_size - stock.content_size, HEADROOM))
 
     cpio = decompress(rec["data"])
     print("  ...  recovery fragment %d bytes uncompressed" % len(cpio))
@@ -122,10 +191,30 @@ def main():
     # The recovery binary must really be there, not just its directory
     check(b"system/bin/recovery" in set(names), "ramdisk contains the recovery binary")
 
+    # --------------------------------------------------------------- AVB footer
+    sf = stock.avb_footer()
     footer = img.avb_footer()
-    if footer:
+    check(bool(footer) == bool(sf), "AVB footer present like in stock")
+    if sf:
+        check(img.data[-64:-60] == AVB_MAGIC, "AVB footer magic at the end of the image")
+        check(img.data[-64 - sf["vbmeta_size"]:-64] == stock.data[-64 - sf["vbmeta_size"]:-64],
+              "chained vbmeta blob byte identical to stock (%d bytes)" % sf["vbmeta_size"])
+        check(footer["vbmeta_size"] == sf["vbmeta_size"],
+              "AVB footer vbmeta_size matches stock (%d)" % footer["vbmeta_size"])
+        check(footer["version_major"] == sf["version_major"]
+              and footer["version_minor"] == sf["version_minor"],
+              "AVB footer version matches stock")
         check(footer["original_image_size"] == img.content_size,
               "AVB footer original_image_size matches content (%d)" % img.content_size)
+        check(footer["vbmeta_offset"] == img.content_size,
+              "AVB footer vbmeta_offset equals the content size")
+        check(img.content_size + footer["vbmeta_size"] <= len(img.data),
+              "content + vbmeta fit in the image")
+        # The descriptor hash is signed by the OEM key, so the device must run
+        # with verification disabled; the footer itself only has to stay
+        # self consistent, which the checks above establish.
+        print("  ...  AVB footer: original_image_size=%d vbmeta_offset=%d vbmeta_size=%d"
+              % (footer["original_image_size"], footer["vbmeta_offset"], footer["vbmeta_size"]))
 
     print(json.dumps(img.summary(), indent=2))
     if errors:

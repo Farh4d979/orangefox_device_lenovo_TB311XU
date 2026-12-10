@@ -178,6 +178,10 @@ TW_SCREEN_BLANK_ON_BOOT := true
 # the default BGRA_8888 would swap red and blue.
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TW_BRIGHTNESS_PATH      := "/sys/class/leds/lcd-backlight/brightness"
+# The backlight sysfs node takes 0-4095, not the 0-255 TWRP assumes: writing 255
+# there (the old value) leaves the panel at 6% and the whole UI unreadable.
+# Settings are persisted in /persist/Fox/.foxs, so a stale value survives a
+# reflash; TW_MAX_BRIGHTNESS must match the hardware scale for it to be sane.
 TW_MAX_BRIGHTNESS       := 4095
 TW_DEFAULT_BRIGHTNESS   := 2048
 
@@ -201,20 +205,47 @@ TW_INCLUDE_LPTOOLS      := true
 TW_INCLUDE_NTFS_3G      := true
 TW_INCLUDE_FUSE_EXFAT   := true
 TW_INCLUDE_FUSE_NTFS    := true
-TW_USE_TOOLBOX          := true
+# toybox installs grep/awk/zip/terminfo as 0.1-0.6 MB statics the recovery never
+# calls; busybox (FOX_USE_BUSYBOX_BINARY) already provides all of them and the
+# recovery ramdisk has to stay inside the fixed vendor_boot partition.
+# NOTE: several Fox scripts call "toybox ..." explicitly, so this only stays
+# safe while busybox's applets cover them.
+TW_USE_TOOLBOX          := false
 TW_EXCLUDE_TWRPAPP      := true
 TW_EXCLUDE_APEX         := true
 TW_HAS_EDL_MODE         := true
 
 TWRP_INCLUDE_LOGCAT := true
 TARGET_USES_LOGD    := true
-TW_EXTRA_LANGUAGES  := true
+# The full translation set is several MiB of the vendor_boot ramdisk and the UI
+# is only used in English on this device.
+TW_EXTRA_LANGUAGES  := false
 TW_DEFAULT_LANGUAGE := en
 TW_DEVICE_VERSION   := TB311XU-1
 TW_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID := true
 
 # No vibration motor on this tablet
 TW_NO_HAPTICS := true
+
+# ---------------------------------------------------------------------------
+# Properties
+# ---------------------------------------------------------------------------
+# The OrangeFox ramdisk carries no /system/build.prop, so every ro.* property
+# the recovery init or adbd reads has to be baked in here.
+#
+#  - ro.hardware must match the compiled init.recovery.<x>.rc file name,
+#    otherwise no recovery rc is imported at all.
+#  - ro.debuggable=1 is what bootable/recovery's init.rc waits for before it
+#    starts adbd; the stock ROM is a user build (ro.debuggable=0) and that
+#    condition silently never fires.
+#  - ro.adb.secure=0 accepts every host key without a first-time prompt.
+#    Recovery is not reachable over the network, and the authorized keys live in
+#    /data/misc/adb, which is encrypted until the user enters a password.
+ADDITIONAL_DEFAULT_PROPERTIES += \
+    ro.hardware=mt6768 \
+    ro.debuggable=1 \
+    ro.adb.secure=0 \
+    persist.sys.usb.config=adb
 
 # ---------------------------------------------------------------------------
 # Build environment
@@ -235,6 +266,7 @@ VENDOR_SECURITY_PATCH        := $(PLATFORM_SECURITY_PATCH)
 # Nothing in recovery reads this property; keep the build self-consistent.
 BOARD_SHIPPING_API_LEVEL     := 32
 
-# The stock vbmeta chain cannot be reproduced (no Lenovo private key). Recovery
-# images are flashed with verification disabled, so no AVB footer is written.
+# The stock vbmeta chain cannot be reproduced (no Lenovo private key), so the
+# repack keeps the stock (now stale) chained vbmeta footer as-is: the device
+# must be flashed with verification disabled. See tools/vendor_boot_tool.py.
 BOARD_AVB_ENABLE := false

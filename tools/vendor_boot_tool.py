@@ -106,6 +106,115 @@ def detect_compression(data):
     return "unknown"
 
 
+def lz4_decompress_py(data):
+    """Pure python LZ4 decompressor (legacy block format and modern frames)."""
+    if data.startswith(MAGIC_LZ4_FRAME):
+        return _lz4_frame_decompress(data)
+    return _lz4_legacy_decompress(data)
+
+
+def _lz4_legacy_decompress(data):
+    """lz4_legacy (magic 0x184C2102): a chain of size prefixed blocks.
+
+    The last 64 KiB of every block stay addressable for the following block,
+    which is where a fixed HSIZE=64 KiB shared prefix stream puts everything
+    it refers back to."""
+    pos = 4
+    out = bytearray()
+    history = b""
+    while pos + 4 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "little")
+        pos += 4
+        if size == 0:
+            break
+        block = data[pos:pos + size]
+        pos += size
+        out += _lz4_block_decompress(block, history)
+        history = bytes(out[-64 << 10:])
+    return bytes(out)
+
+
+def _lz4_block_decompress(data, history=b""):
+    """One raw lz4 sequence, following `history` in the (virtual) window."""
+    out = bytearray()
+    hist = len(history)
+    pos = 0
+    n = len(data)
+    while pos < n:
+        token = data[pos]
+        pos += 1
+        literal = token >> 4
+        if literal == 15:
+            while True:
+                b = data[pos]
+                pos += 1
+                literal += b
+                if b != 255:
+                    break
+        out += data[pos:pos + literal]
+        pos += literal
+        if pos >= n:
+            break
+        offset = data[pos] | (data[pos + 1] << 8)
+        pos += 2
+        if offset == 0:
+            raise ValueError("lz4: zero match offset")
+        length = token & 0x0F
+        if length == 15:
+            while True:
+                b = data[pos]
+                pos += 1
+                length += b
+                if b != 255:
+                    break
+        length += 4
+        match = len(out) - offset  # position in history + out coordinates
+        if match < -hist:
+            raise ValueError("lz4: match offset %d before the window (%d)"
+                             % (offset, hist))
+        for i in range(length):
+            g = match + i
+            out.append(history[g + hist] if g < 0 else out[g])
+    return bytes(out)
+
+
+def _lz4_frame_decompress(data):
+    """Minimal LZ4 frame reader (what "lz4 -12" produces)."""
+    pos = 0
+    out = bytearray()
+    magic = int.from_bytes(data[0:4], "little")
+    if magic != 0x184D2204:
+        raise ValueError("lz4: bad frame magic")
+    pos = 4
+    flg = data[pos]
+    pos += 1
+    bd = data[pos]
+    pos += 1
+    if flg & 0x08:
+        pos += 8  # content size
+    if flg & 0x01:
+        pos += 4  # dictionary id
+    pos += 1  # header checksum
+    block_independent = bool(flg & 0x20)
+    while pos + 4 <= len(data):
+        block_size = int.from_bytes(data[pos:pos + 4], "little")
+        pos += 4
+        if block_size == 0:
+            break
+        raw = bool(block_size & 0x80000000)
+        block_size &= 0x7FFFFFFF
+        block = data[pos:pos + block_size]
+        pos += block_size
+        if raw:
+            out += block
+        elif block_independent:
+            out += _lz4_block_decompress(block)
+        else:
+            # linked blocks may reference the previous 64 KiB of output
+            out += _lz4_block_decompress(block, bytes(out[-65536:]))
+        if flg & 0x10:
+            pos += 4  # block checksum
+    return bytes(out)
 def run_filter(cmd, data):
     """Run a compressor / decompressor that reads stdin and writes stdout."""
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -121,7 +230,7 @@ def decompress(data, kind=None):
     if kind == "none":
         return data
     if kind in ("lz4_legacy", "lz4_frame"):
-        return run_filter(["lz4", "-d", "-c"], data)
+        return lz4_decompress_py(data)
     if kind == "gzip":
         return run_filter(["gzip", "-dc"], data)
     if kind == "zstd":
@@ -452,15 +561,30 @@ def cmd_repack(args):
     if stock.header_version < 4:
         raise SystemExit("stock image is vendor_boot v%d, header v4 is required" % stock.header_version)
 
-    rec_index = None
-    for i, frag in enumerate(stock.fragments):
-        if frag["type"] == TYPE_RECOVERY:
-            rec_index = i
-            break
-    if rec_index is None:
-        raise SystemExit("stock image has no RECOVERY fragment - cannot repack")
+    # A recovery ramdisk must never become the PLATFORM (type 1) fragment:
+    # first stage init unpacks type 1 *unconditionally* as the vendor ramdisk,
+    # regardless of androidboot.force_normal_boot, while type 2 (RECOVERY) is
+    # only unpacked when the bootloader decided to boot recovery.  Replacing
+    # PLATFORM with a recovery ramdisk makes every normal boot die at
+    # "Failed to create FirstStageMount : failed to read default fstab for
+    # first stage mount" and then "Kernel panic - not syncing: Attempted to
+    # kill init!".
+    if args.keep_platform:
+        platform = [f for f in stock.fragments if f["type"] == TYPE_PLATFORM]
+        recovery = [f for f in stock.fragments if f["type"] == TYPE_RECOVERY]
+        others = [f for f in stock.fragments if f["type"] not in (TYPE_PLATFORM, TYPE_RECOVERY)]
+        if not platform:
+            raise SystemExit("--keep-platform requested but the stock image has no PLATFORM fragment")
+        fragments = platform + recovery + others
+    else:
+        fragments = [dict(f) for f in stock.fragments]
 
-    fragments = [dict(f) for f in stock.fragments]
+    rec_index = next((i for i, f in enumerate(fragments) if f["type"] == TYPE_RECOVERY), None)
+    if rec_index is None:
+        # A vendor_boot without a RECOVERY fragment is fine when the fixed
+        # layout keeps room for one; the build script always passes one.
+        if not args.keep_platform:
+            raise SystemExit("stock image has no RECOVERY fragment - cannot repack")
 
     if args.recovery_ramdisk:
         path = args.recovery_ramdisk
@@ -499,6 +623,9 @@ def main():
     p.add_argument("--stock", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--recovery-ramdisk", help="compressed ramdisk or an unpacked cpio directory")
+    p.add_argument("--keep-platform", action="store_true",
+                   help="keep the stock PLATFORM (type 1) fragment byte for byte and only "
+                        "replace RECOVERY (type 2); required for normal boot to work")
     p.add_argument("--compress", choices=["lz4", "lz4_frame", "gzip", "zstd", "xz", "none"])
     p.add_argument("--pad-to", type=int, help="final image size (default: stock size)")
     p.add_argument("--no-avb", action="store_true", help="do not write an AVB footer")

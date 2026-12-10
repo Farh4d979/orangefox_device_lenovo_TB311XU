@@ -6,7 +6,10 @@
 # OrangeFox UI / behaviour settings for the Lenovo Tab K10 Gen 2.
 #
 
-# 1200x1920 @ 240 dpi -> theme canvas of 1080 x 1728 units
+# Panel is 1200x1920 (physical, native portrait) at 240 dpi ~ "hdpi", so the
+# portrait_hdpi theme's 1080-unit wide canvas scales to 1728 units.  OF_SCREEN_H
+# stays in the same *canvas* units as the theme it frames (a theme's
+# splash/ui.xml is authored against it); it is NOT the panel's pixel height.
 OF_SCREEN_H            := 1728
 OF_STATUS_H            := 90
 OF_STATUS_INDENT_LEFT  := 48

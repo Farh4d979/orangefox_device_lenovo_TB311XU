@@ -100,10 +100,26 @@ fi
 echo "    $RAMDISK ($(du -sh "$RAMDISK" | cut -f1))"
 test -e "$RAMDISK/system/bin/recovery" || test -e "$RAMDISK"
 
+# vendor_boot is a fixed 64 MiB partition that the bootloader loads whole, and
+# the stock image uses 25 MB of it. A stock OrangeFox ramdisk is ~99 MiB of
+# cpio; the tree is trimmed down to what the UI actually runs before it is
+# packed, and the result has to stay close to the stock content size.
+if [ -d "$RAMDISK" ]; then
+	echo "==> trimming the recovery ramdisk"
+	python3 "$TREE/tools/trim_recovery_ramdisk.py" --root "$RAMDISK"
+fi
+
 echo "==> repacking into the stock vendor_boot"
+# --keep-platform is not optional.  The stock PLATFORM (type 1) fragment is
+# first-stage init's vendor ramdisk and is unpacked on *every* boot; type 2
+# (RECOVERY) is only unpacked when the bootloader boots recovery.  Putting the
+# OrangeFox ramdisk in slot 1 therefore boots recovery but destroys normal
+# boot (init cannot find fstab -> "Attempted to kill init").  Keep slot 1
+# byte for byte and only replace the RECOVERY fragment.
 python3 "$TOOL" repack \
 	--stock "$TREE/prebuilt/vendor_boot_stock.img" \
 	--recovery-ramdisk "$RAMDISK" \
+	--keep-platform \
 	--compress lz4 \
 	--out "$OUT/vendor_boot_orangefox.img"
 
