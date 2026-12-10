@@ -168,10 +168,19 @@ TARGET_RECOVERY_FSTAB    := $(DEVICE_PATH)/recovery.fstab
 TW_SKIP_ADDITIONAL_FSTAB := true
 RECOVERY_SDCARD_ON_DATA  := true
 
-# Display: 10.1" 1200x1920 panel, 240 dpi, backlight 0-4095.
-# The 1080-unit-wide theme canvas scales to 1728 units of height
-# (1920 * 1080 / 1200), so the layout is portrait.
+# Display: 10.1" panel, 240 dpi, backlight 0-4095.
+#
+# The panel and the digitizer are native PORTRAIT 1200x1920 (himax-touchscreen
+# reports ABS_MT X 0..11999 / Y 0..19199, i.e. portrait axes).  Android's
+# "Physical size: 1200x1920 ... logicalFrame 1920x1200" only looks landscape
+# because SurfaceFlinger applies its own orientation offset
+# (ro.surface_flinger.primary_display_orientation); nothing like that runs in
+# recovery, so minui sees the raw 1200x1920 fbdev.  Hence a portrait theme, a
+# 1200 pixel wide canvas and a 1920 pixel high framebuffer:
+#   TW_THEME (portrait_hdpi) + TW_ROTATION (0, portrait) + OF_SCREEN_H (1728 =
+#   1920 * 1080 / 1200 canvas height).
 TW_THEME                := portrait_hdpi
+TW_ROTATION             := 0
 TW_FRAMERATE            := 60
 TW_SCREEN_BLANK_ON_BOOT := true
 # MediaTek DRM exposes the panel as XBGR8888, which TWRP wants as RGBX_8888;

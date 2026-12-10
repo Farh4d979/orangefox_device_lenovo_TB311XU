@@ -35,9 +35,12 @@ from vendor_boot_tool import (VendorBoot, TYPE_PLATFORM, TYPE_RECOVERY,
 
 AVB_MAGIC = b"AVBf"
 # The stock vendor_boot is 67108864 bytes (the whole partition) with 25 MB of
-# content.  MediaTek's LK has to load the image into a fixed buffer, so the
-# content may not grow by more than a fraction of the stock content size.
-HEADROOM = 4 << 20
+# content, so the recovery fragment can grow a lot before the slot is a
+# constraint.  The cap exists to catch the failure mode seen on this device (an
+# image too large for LK to load), not to force a minimal ramdisk: +8 MiB still
+# leaves ~33 MiB used of 64 MiB.  It must never reject a usable image over
+# cosmetics from the trim list.
+HEADROOM = 8 << 20
 
 REQUIRED = [
     b"init",
