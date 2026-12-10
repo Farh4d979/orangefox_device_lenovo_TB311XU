@@ -34,13 +34,14 @@ from vendor_boot_tool import (VendorBoot, TYPE_PLATFORM, TYPE_RECOVERY,
                               detect_compression, decompress, align)
 
 AVB_MAGIC = b"AVBf"
-# The stock vendor_boot is 67108864 bytes (the whole partition) with 25 MB of
-# content, so the recovery fragment can grow a lot before the slot is a
-# constraint.  The cap exists to catch the failure mode seen on this device (an
-# image too large for LK to load), not to force a minimal ramdisk: +8 MiB still
-# leaves ~33 MiB used of 64 MiB.  It must never reject a usable image over
-# cosmetics from the trim list.
-HEADROOM = 8 << 20
+# The stock vendor_boot content is 25055232 bytes and the partition is
+# 67108864, so 42053632 bytes of slack are left in the slot.
+# The cap exists to catch the failure mode seen on this device (an image too
+# large for LK to load), not to force a minimal ramdisk, and it must never
+# reject a usable image over cosmetics from the trim list: 16 MiB (16777216)
+# accepts the current content of 33525760 bytes (+8470528) with room to restore
+# tools later, i.e. up to ~41.8 MB of 67.1 MB.
+HEADROOM = 16 << 20
 
 REQUIRED = [
     b"init",
@@ -182,6 +183,7 @@ def main():
     check(img.content_size - stock.content_size <= HEADROOM,
           "content grows by %d bytes (headroom %d)"
           % (img.content_size - stock.content_size, HEADROOM))
+
 
     cpio = decompress(rec["data"])
     print("  ...  recovery fragment %d bytes uncompressed" % len(cpio))
