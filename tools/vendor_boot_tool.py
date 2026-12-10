@@ -605,6 +605,75 @@ def cmd_repack(args):
     print(json.dumps(result, indent=2))
 
 
+def _cpio_entries(data):
+    """Yield (name, mode, body) for a newc cpio archive.
+
+    The archives here are walkable but not reliably 4-byte padded (MediaTek's
+    mkbootfs omits the data padding), so resynchronise on the next magic
+    instead of assuming the alignment.
+    """
+    pos = 0
+    while True:
+        i = data.find(b"070701", pos)
+        if i < 0 or i + 110 > len(data):
+            return
+        try:
+            mode = int(data[i + 14:i + 22], 16)
+            fsize = int(data[i + 54:i + 62], 16)
+            nsize = int(data[i + 94:i + 102], 16)
+        except ValueError:
+            pos = i + 6
+            continue
+        if not 0 < nsize < 1024:
+            pos = i + 6
+            continue
+        name = data[i + 110:i + 110 + nsize - 1].decode("utf-8", "surrogateescape")
+        body = data[i + 110 + nsize:i + 110 + nsize + fsize]
+        yield name, mode, body
+        pos = i + 110 + nsize + fsize
+
+
+def cmd_seed_fstab(args):
+    """Copy the first-stage files of the stock RECOVERY fragment into a ramdisk.
+
+    The bootloader concatenates the vendor_boot fragments on *every* boot, not
+    just in recovery mode: the stock RECOVERY fragment carries
+    first_stage_ramdisk/fstab.mt8786 and normal boot dies in first-stage init
+    ("Failed to create FirstStageMount : failed to read default fstab", then
+    "Kernel panic - not syncing: Attempted to kill init!") without it.  The
+    PLATFORM fragment only has fstab.mt6768, while ro.hardware is mt8786.
+    """
+    stock = VendorBoot(args.stock)
+    rec = None
+    for frag in stock.fragments:
+        if frag["type"] == 2:
+            rec = frag
+            break
+    if rec is None:
+        raise SystemExit("E: %s has no RECOVERY fragment" % args.stock)
+
+    data = decompress(rec["data"])
+    if isinstance(data, tuple):
+        data = data[0]
+
+    wanted = args.prefix
+    seeded = []
+    for name, mode, body in _cpio_entries(data):
+        if not name.startswith(wanted) or name.endswith("/"):
+            continue
+        dest = os.path.join(args.root, name)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(body)
+        os.chmod(dest, mode & 0o7777)
+        seeded.append((name, len(body)))
+
+    if not seeded:
+        raise SystemExit("E: the stock RECOVERY fragment has no %s* entries" % wanted)
+    for name, size in seeded:
+        print("    seeded %-48s %d bytes" % (name, size))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Android vendor_boot unpack/repack")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -630,6 +699,13 @@ def main():
     p.add_argument("--pad-to", type=int, help="final image size (default: stock size)")
     p.add_argument("--no-avb", action="store_true", help="do not write an AVB footer")
     p.set_defaults(func=cmd_repack)
+
+    p = sub.add_parser("seed-fstab",
+                       help="copy the stock first-stage files into an unpacked ramdisk")
+    p.add_argument("--stock", required=True)
+    p.add_argument("--root", required=True, help="unpacked recovery ramdisk directory")
+    p.add_argument("--prefix", default="first_stage_ramdisk/")
+    p.set_defaults(func=cmd_seed_fstab)
 
     args = ap.parse_args()
     args.func(args)

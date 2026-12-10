@@ -49,7 +49,11 @@ DROP_FILES = [
     'system/lib64/libicui18n.so',
     'system/lib64/libicuuc.so',
     'system/lib64/libprotobuf-cpp-full.so',
-    'system/lib64/libchrome.so',
+    # Do NOT drop libchrome.so: libtar.so lists it in DT_NEEDED, and
+    # /system/bin/recovery links libtar, so dropping it makes the binary die
+    # with 'CANNOT LINK EXECUTABLE "/system/bin/recovery": library
+    # "libchrome.so" not found' and the recovery restarts in a loop behind the
+    # splash logo forever (seen on the 2026-12-10 build).
     'system/lib64/libclang_rt.ubsan_standalone-aarch64-android.so',
     # third party payloads
     'sbin/ksud',

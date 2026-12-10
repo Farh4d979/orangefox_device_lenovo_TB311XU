@@ -109,13 +109,22 @@ if [ -d "$RAMDISK" ]; then
 	python3 "$TREE/tools/trim_recovery_ramdisk.py" --root "$RAMDISK"
 fi
 
+# The bootloader concatenates the fragments on every boot, so the recovery
+# ramdisk also takes part in a normal Android boot.  The stock RECOVERY
+# fragment carries first_stage_ramdisk/fstab.mt8786 (ro.hardware is mt8786,
+# while the PLATFORM fragment only ships fstab.mt6768); without it first-stage
+# init panics with "Failed to create FirstStageMount : failed to read default
+# fstab for first stage mount" and the tablet hangs on the Lenovo logo.
+echo "==> seeding the stock first-stage fstab"
+python3 "$TREE/tools/vendor_boot_tool.py" seed-fstab \
+	--stock "$TREE/prebuilt/vendor_boot_stock.img" \
+	--root "$RAMDISK"
+
 echo "==> repacking into the stock vendor_boot"
-# --keep-platform is not optional.  The stock PLATFORM (type 1) fragment is
-# first-stage init's vendor ramdisk and is unpacked on *every* boot; type 2
-# (RECOVERY) is only unpacked when the bootloader boots recovery.  Putting the
-# OrangeFox ramdisk in slot 1 therefore boots recovery but destroys normal
-# boot (init cannot find fstab -> "Attempted to kill init").  Keep slot 1
-# byte for byte and only replace the RECOVERY fragment.
+# --keep-platform is not optional: the stock PLATFORM (type 1) fragment is
+# first-stage init's vendor ramdisk, with the kernel modules and the MTK init
+# scripts, so it has to stay byte for byte.  Only the RECOVERY fragment is
+# replaced.
 python3 "$TOOL" repack \
 	--stock "$TREE/prebuilt/vendor_boot_stock.img" \
 	--recovery-ramdisk "$RAMDISK" \

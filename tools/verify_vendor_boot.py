@@ -49,6 +49,14 @@ REQUIRED = [
     b"system/bin/fastbootd",
     b"system/etc/recovery.fstab",
     b"system/lib64/",
+    # The bootloader merges the fragments on every boot, so these two are
+    # needed by normal Android boot and by the recovery binary itself:
+    #  - first_stage_ramdisk/fstab.mt8786 is first-stage init's default fstab
+    #    (ro.hardware=mt8786); without it init panics before the second stage.
+    #  - libtar.so lists libchrome.so in DT_NEEDED and /system/bin/recovery
+    #    links libtar, so without it recovery cannot even start.
+    b"first_stage_ramdisk/fstab.mt8786",
+    b"system/lib64/libchrome.so",
 ]
 
 
