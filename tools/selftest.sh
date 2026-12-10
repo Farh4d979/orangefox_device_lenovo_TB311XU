@@ -42,9 +42,21 @@ python3 "$TOOL" repack --stock "$STOCK" \
     --compress lz4 \
     --out "$WORK/vendor_boot_repacked.img"
 
-echo "==> verifying"
-python3 "$VERIFY" --image "$WORK/vendor_boot_repacked.img" --stock "$STOCK" | \
-    grep -E '^(image:|  ok|  FAIL|  \.\.\.|ALL CHECKS|.*problem)' || true
+echo "==> verifying the image structure"
+# --skip-content: this self test repacks the *stock* ramdisk, which has no
+# OrangeFox libraries (no libchrome.so), so only the image structure - header,
+# fragment table, AVB footer - can be judged here.  The content requirements
+# are checked by the real build against the real ramdisk.
+set +e
+python3 "$VERIFY" --image "$WORK/vendor_boot_repacked.img" --stock "$STOCK" --skip-content \
+    > "$WORK/verify.txt" 2>&1
+verify_rc=$?
+set -e
+grep -E '^(image:|  ok|  skip|  FAIL|  \.\.\.|.*problem)' "$WORK/verify.txt" || true
+if [ "$verify_rc" -ne 0 ]; then
+    echo "E: the repacked image does not verify (rc=$verify_rc)" >&2
+    exit 1
+fi
 
 echo
 echo "SELF TEST PASSED"

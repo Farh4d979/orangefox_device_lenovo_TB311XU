@@ -181,6 +181,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", required=True)
     ap.add_argument("--stock", required=True)
+    ap.add_argument("--skip-content", action="store_true",
+                    help="only check the image structure (header, table, AVB) and "
+                         "not what is inside the recovery ramdisk; used by the "
+                         "self test, which repacks the stock ramdisk and therefore "
+                         "has no OrangeFox libraries in it")
     args = ap.parse_args()
 
     img = VendorBoot(args.image)
@@ -290,12 +295,19 @@ def main():
     print("  ...  recovery fragment %d bytes uncompressed" % len(cpio))
     names = cpio_entries(cpio)
     print("  ...  %d cpio entries" % len(names))
+    def check_content(cond, msg):
+        if args.skip_content:
+            print("  skip %s" % msg)
+        else:
+            check(cond, msg)
+
     for want in REQUIRED:
-        check(any(n == want or n.startswith(want) for n in names),
-              "ramdisk contains %s" % want.decode())
+        check_content(any(n == want or n.startswith(want) for n in names),
+                      "ramdisk contains %s" % want.decode())
 
     # The recovery binary must really be there, not just its directory
-    check(b"system/bin/recovery" in set(names), "ramdisk contains the recovery binary")
+    check_content(b"system/bin/recovery" in set(names),
+                  "ramdisk contains the recovery binary")
 
     # Every library an ELF in the ramdisk asks for has to be in the ramdisk.
     # Nothing links them at runtime, so a trimmed library only shows up as
@@ -314,7 +326,7 @@ def main():
                 missing.setdefault(lib, []).append(n)
     detail = "; ".join("%s <- %s" % (lib, ", ".join(u[:2]))
                        for lib, u in sorted(missing.items())[:4])
-    check(not missing, "every DT_NEEDED library resolves%s"
+    check_content(not missing, "every DT_NEEDED library resolves%s"
           % ("" if not missing else " (missing %d: %s)" % (len(missing), detail)))
 
     # --------------------------------------------------------------- AVB footer
