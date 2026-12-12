@@ -194,9 +194,20 @@ TW_BRIGHTNESS_PATH      := "/sys/class/leds/lcd-backlight/brightness"
 TW_MAX_BRIGHTNESS       := 4095
 TW_DEFAULT_BRIGHTNESS   := 2048
 
-# Himax HX83102E / Novatek NT36523H / Jadard JD9366TS panel drivers are all in
-# the stock PLATFORM ramdisk; "hbtp_vm" is a virtual sensor input device.
-TW_INPUT_BLACKLIST := "hbtp_vm"
+# Input devices, read from the running tablet (/proc/bus/input/devices):
+#   event3 himax-touchscreen  EV_ABS, INPUT_PROP_DIRECT, X 0..11999 Y 0..19199
+#   event0 mtk-pmic-keys      KEY_POWER / KEY_VOLUMEDOWN
+#   event1 mtk-kpd            KEY_VOLUMEUP
+#   event2 "mt6768-mt6358 Headset Jack"   keys and jack switches only
+#   event4 hall-switch-input  KEY_NAV_INFO / KEY_BRIGHTNESS_MENU + SW_LID
+#   event5-8 aw_sar0_ch0d/1d/3d/4d        EV_KEY only, no EV_ABS
+# The old "hbtp_vm" entry does not exist on this tablet. Nothing is blacklisted
+# on purpose: no second absolute-position device exists, so the stuck-swipe
+# behaviour has to be fixed in minuitwrp, not by hiding an input node.
+# TW_EVENT_LOGGING makes minuitwrp print every event it reads
+# (minuitwrp/Android.bp -> twrp_defaults -> -D_EVENT_LOGGING), which is what the
+# next bring-up boot needs in /tmp/recovery.log.
+TW_EVENT_LOGGING := true
 
 # FBE + metadata encryption (fscrypt policy v2, keydirectory on /metadata)
 TW_INCLUDE_CRYPTO               := true
@@ -243,7 +254,10 @@ TW_NO_HAPTICS := true
 # the recovery init or adbd reads has to be baked in here.
 #
 #  - ro.hardware must match the compiled init.recovery.<x>.rc file name,
-#    otherwise no recovery rc is imported at all.
+#    otherwise no recovery rc is imported at all. It is mt8786, the value the
+#    bootloader passes and the one read back from the running recovery
+#    (run 26 getprop: ro.hardware=mt8786), so the file is
+#    recovery/root/init.recovery.mt8786.rc.
 #  - ro.debuggable=1 is what bootable/recovery's init.rc waits for before it
 #    starts adbd; the stock ROM is a user build (ro.debuggable=0) and that
 #    condition silently never fires.
@@ -251,10 +265,39 @@ TW_NO_HAPTICS := true
 #    Recovery is not reachable over the network, and the authorized keys live in
 #    /data/misc/adb, which is encrypted until the user enters a password.
 ADDITIONAL_DEFAULT_PROPERTIES += \
-    ro.hardware=mt6768 \
+    ro.hardware=mt8786 \
     ro.debuggable=1 \
     ro.adb.secure=0 \
     persist.sys.usb.config=adb
+
+# ---------------------------------------------------------------------------
+# USB (recovery/root/init.recovery.usb.rc owns the configfs gadget)
+# ---------------------------------------------------------------------------
+# TWRP's stock init.recovery.usb.rc drives the legacy /sys/class/android_usb
+# interface, which this kernel does not have; our file of the same name
+# replaces it.
+TW_EXCLUDE_DEFAULT_USB_INIT := true
+# ../persist/Fox/.foxs on the tablet has tw_mtp_enabled=1, and Enable_MTP() sets
+# sys.usb.config=mtp,adb while writing legacy android_usb nodes. With no MTP
+# function in the gadget that left musb-hdrc unbound and the port dead, so MTP
+# stays out of this bring-up build.
+TW_EXCLUDE_MTP := true
+
+# ---------------------------------------------------------------------------
+# Recovery init imports
+# ---------------------------------------------------------------------------
+# Two init.rc files run in parallel and both own the configfs gadget:
+#  - /system/etc/init/hw/init.rc (bootable/recovery etc/init.rc): creates g1
+#    when sys.usb.configfs=1, and binds 0xD001 in "sys.usb.config=adb &&
+#    sys.usb.ffs.ready=1 && sys.usb.configfs=1";
+#  - /init.recovery.usb.rc (recovery/root/, always imported on line 4 of the
+#    former): creates the Lenovo g1 and binds 0x17EF/0x7EF1.
+# Both "on fs ... configfs=1" actions would run in dump order, and the second
+# one dies on "mkdir" of the existing /config/usb_gadget/g1. The first one to
+# run defines the gadget, so the stock /system/etc/init/hw/init.rc is dropped
+# from the ramdisk and the TWRP one is installed under that exact path by
+# tools/inject_init_rc.py (which also refuses bootconfig init_rc overrides).
+TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE := true
 
 # ---------------------------------------------------------------------------
 # Build environment

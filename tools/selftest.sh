@@ -58,5 +58,50 @@ if [ "$verify_rc" -ne 0 ]; then
     exit 1
 fi
 
+
+echo "==> checking the init scripts that ship in the ramdisk"
+# The stock ramdisk still carries bootable/recovery's init.rc (it owns the
+# configfs gadget) and TWRP's legacy android_usb init.recovery.usb.rc, so this
+# part runs on our files directly: init.recovery.usb.rc must place the gadget
+# on the Lenovo ids and bind it from the ffs.ready trigger, and prebuilt/init.rc
+# must import it, never mkdir a gadget path itself, never touch the legacy
+# interface, and mount functionfs without no_disconnect (adbd re-mounts).
+USB_RC="$DEVICE_DIR/recovery/root/init.recovery.usb.rc"
+INIT_RC="$DEVICE_DIR/prebuilt/init.rc"
+fail=0
+require() {
+    if ! grep -qF -- "$2" "$1"; then
+        echo "E: $(basename "$1") lacks: $2" >&2
+        fail=1
+    fi
+}
+forbid() {
+    if grep -qF -- "$2" "$1"; then
+        echo "E: $(basename "$1") still contains: $2" >&2
+        fail=1
+    fi
+}
+require "$USB_RC" 'on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb'
+require "$USB_RC" 'write /config/usb_gadget/g1/idVendor 0x17EF'
+require "$USB_RC" 'write /config/usb_gadget/g1/idProduct 0x7EF1'
+require "$USB_RC" 'write /config/usb_gadget/g1/UDC ${sys.usb.controller}'
+require "$USB_RC" 'on property:sys.usb.config=mtp,adb'
+forbid "$USB_RC" '/sys/class/android_usb'
+require "$INIT_RC" 'import /init.recovery.usb.rc'
+require "$INIT_RC" 'import /init.recovery.${ro.hardware}.rc'
+require "$INIT_RC" 'mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000'
+forbid "$INIT_RC" 'no_disconnect=1'
+if [ "$(grep -c 'mkdir /config/usb_gadget' "$INIT_RC")" -ne 0 ]; then
+    echo "E: prebuilt/init.rc creates a gadget path; init.recovery.usb.rc owns them" >&2
+    fail=1
+fi
+if [ "$(head -n 1 "$INIT_RC")" != 'import /init.recovery.usb.rc' ]; then
+    echo "E: prebuilt/init.rc must start with the init.recovery.usb.rc import" >&2
+    fail=1
+fi
+if [ "$fail" -ne 0 ]; then
+    exit 1
+fi
+echo "    init scripts ok"
 echo
 echo "SELF TEST PASSED"

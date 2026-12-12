@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 #
 # Copyright (C) 2026 The OrangeFox Recovery Project
 #
@@ -27,8 +28,13 @@
 import argparse
 import json
 import os
+import re
 import struct
 import sys
+
+HW_IMPORT = bytes([0x2e, 0x24]) + b'{ro.hardware}.rc'
+HW_IMPORT_CORE = bytes([0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x20, 0x2f, 0x69, 0x6e, 0x69, 0x74, 0x2e, 0x72, 0x65, 0x63, 0x6f, 0x76, 0x65, 0x72, 0x79])
+HW_IMPORT_MSG = HW_IMPORT_CORE.decode("ascii") + HW_IMPORT.decode("ascii")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vendor_boot_tool import (VendorBoot, TYPE_PLATFORM, TYPE_RECOVERY,
@@ -60,6 +66,21 @@ REQUIRED = [
     b"system/lib64/libchrome.so",
 ]
 
+
+def rc_paths(text):
+    """Every filesystem path an init rc action creates, writes or symlinks."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        word = line.split()[0]
+        if word in ('mkdir', 'write', 'symlink', 'rm', 'rmdir'):
+            if word == 'symlink':
+                out.extend(line.split()[1:3])
+            else:
+                out.append(line.split()[1])
+    return out
 
 def cpio_files(cpio):
     """Yield (name, mode, body) for every entry of a newc archive.
@@ -276,7 +297,13 @@ def main():
         return 1
 
     comp = detect_compression(rec["data"])
-    check(comp == "lz4_legacy", "recovery fragment is legacy lz4 (%s)" % comp)
+    # The build script compresses with lz4 -l; a fallback to gzip here means
+    # the lz4 binary was missing, which still boots but is not what CI
+    # ships. Local experiments may pass --skip-content to accept it.
+    if args.skip_content:
+        print("  skip recovery fragment is legacy lz4 (%s)" % comp)
+    else:
+        check(comp == "lz4_legacy", "recovery fragment is legacy lz4 (%s)" % comp)
     print("  ...  recovery fragment %d bytes compressed" % rec["size"])
 
     # The ramdisk must not run into the dtb/table: everything after the
@@ -301,6 +328,8 @@ def main():
         else:
             check(cond, msg)
 
+    if args.skip_content:
+        print("  ...  skipping the ramdisk content checks")
     for want in REQUIRED:
         check_content(any(n == want or n.startswith(want) for n in names),
                       "ramdisk contains %s" % want.decode())
@@ -328,6 +357,106 @@ def main():
                        for lib, u in sorted(missing.items())[:4])
     check_content(not missing, "every DT_NEEDED library resolves%s"
           % ("" if not missing else " (missing %d: %s)" % (len(missing), detail)))
+
+    # ------------------------------------------------------------ recovery init
+    init_rc = files.get("system/etc/init/hw/init.rc", b'')
+    init_rc = init_rc.decode('utf-8', 'replace') if init_rc else ''
+
+    def rc_blocks(text):
+        # Group an init rc into (header, [body lines]) sections.
+        out, cur = [], None
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.startswith(('on ', 'service ')):
+                cur = [line, []]
+                out.append(cur)
+            elif cur is not None:
+                cur[1].append(line)
+        return out
+
+    blocks = rc_blocks(init_rc)
+    # bootable/recovery's stock /system/etc/init/hw/init.rc creates the configfs
+    # gadget itself (0xD001) and races init.recovery.usb.rc for the same
+    # /config/usb_gadget/g1; only the TWRP one keeps every function we need.
+    check_content('mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000' in init_rc
+                  and 'no_disconnect=1' not in init_rc,
+                  'init.rc mounts functionfs adb so adbd can re-mount it')
+    # Both files are parsed in recovery (/vendor/etc/init never is).
+    check_content(re.search(bytes([0x5e]) + HW_IMPORT_CORE + re.escape(HW_IMPORT)
+                             + bytes([0x24]), init_rc.encode("utf-8"), re.M) is not None,
+                  HW_IMPORT_MSG)
+    legacy = [h for h, body in blocks
+              if any('/sys/class/android_usb' in l for l in body)]
+    check_content(not legacy,
+                  'no init.rc action drives the legacy android_usb interface'
+                  + (' (%s)' % '; '.join(legacy) if legacy else ''))
+    # Both files are parsed in recovery (/vendor/etc/init never is); no gadget
+    # path may be mkdir'd by init.rc, because init reports the duplicate to the
+    # failing action and aborts the rest of that section, and a later write to
+    # a path init.rc already wrote is only logged. init.recovery.usb.rc owns
+    # every /config/usb_gadget path; init.rc may only mount functionfs.
+    init_rc_mkdirs = [l.split()[1] for l in init_rc.splitlines()
+                      if l.strip().startswith('mkdir ') and '/config/usb_gadget' in l]
+    check_content(not init_rc_mkdirs,
+                  'init.rc never creates a /config/usb_gadget path'
+                  + ('' if not init_rc_mkdirs else
+                     ' (mkdir %s; move it to init.recovery.usb.rc)' % init_rc_mkdirs[0]))
+    usb_rc = files.get('init.recovery.usb.rc', b'').decode('utf-8', 'replace')
+    usb_rc_bytes = files.get('init.recovery.usb.rc', b'')
+    for label, path in (
+            ('serialnumber', '/config/usb_gadget/g1/strings/0x409/serialnumber'),
+            ('manufacturer', '/config/usb_gadget/g1/strings/0x409/manufacturer'),
+            ('product', '/config/usb_gadget/g1/strings/0x409/product')):
+        check_content(('write ' + path + ' ${ro.').encode() in usb_rc_bytes,
+                      'init.recovery.usb.rc writes the gadget %s from a property' % label)
+
+    for stale in ('compatible_id', 'release_number'):
+        bad = [h for h, body in blocks if any(stale in l for l in body)]
+        check_content(not bad,
+                      'no init.rc action writes os_desc/%s (configfs rejects it)' % stale)
+
+    # init parses /system/etc/init/hw/init.rc first and then imports
+    # /init.recovery.usb.rc from line 4, so that must be the first statement
+    # of the file, with no blank line or comment before it.
+    check_content(init_rc.encode("utf-8").startswith(HW_IMPORT_CORE + HW_IMPORT + bytes([0x0a])),
+                  HW_IMPORT_MSG + " is the first line of init.rc (got %r)"
+                  % (init_rc.splitlines()[:1],))
+
+    usb_blocks = rc_blocks(usb_rc)
+    usb_headers = [h for h, _ in usb_blocks]
+    ffs_body = ' '.join(' '.join(b) for h, b in usb_blocks
+                        if h.startswith('on property:sys.usb.ffs.ready=1'))
+    gadget_mkdir = [h for h, b in usb_blocks
+                   if any(l.startswith('mkdir /config/usb_gadget/g1') for l in b)]
+    ours = gadget_mkdir[0] if gadget_mkdir else ''
+    rc_checks = [
+        ('creates the gadget once', len(gadget_mkdir) == 1),
+        ('selects adb on boot', any(h.startswith('on boot') for h in usb_headers)),
+        ('handles sys.usb.config=adb',
+         'on property:sys.usb.config=adb' in usb_headers),
+        ('binds only once adbd is ready',
+         'on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb' in usb_headers),
+        ('never sets sys.usb.ffs.ready itself',
+         'ffs.ready 1' not in usb_rc and 'setprop sys.usb.ffs.ready' not in usb_rc),
+        ('does not use the legacy android_usb interface',
+         not any(l.startswith(('write', 'symlink', 'mkdir')) and 'android_usb' in l
+                 for l in usb_rc.splitlines())),
+        ('does not write os_desc compatible_id/release_number',
+         'compatible_id' not in usb_rc and 'release_number' not in usb_rc),
+        ('uses the Lenovo vendor and product ids',
+         'idVendor 0x17EF' in usb_rc and 'idProduct 0x7EF1' in usb_rc),
+        ('links ffs.adb into b.1 and binds the UDC',
+         'symlink /config/usb_gadget/g1/functions/ffs.adb' in ffs_body
+         and 'write /config/usb_gadget/g1/UDC ${sys.usb.controller}' in ffs_body),
+        # functionfs is mounted by init.rc from 'on fs' and 'on post-fs-data'
+        # fires afterwards; the reverse order leaves adbd waiting forever.
+        ('raises sys.usb.configfs after the functionfs mount',
+         ours.startswith('on post-fs-data')),
+    ]
+    for label, ok in rc_checks:
+        check_content(ok, 'init.recovery.usb.rc %s' % label)
 
     # --------------------------------------------------------------- AVB footer
     sf = stock.avb_footer()

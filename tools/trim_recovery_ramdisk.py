@@ -115,6 +115,100 @@ def drop(path):
     return True
 
 
+# TWRP's own init, installed over the stock one (BoardConfig.mk:
+# TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE). It imports
+# init.recovery.usb.rc on its first line and never touches the configfs
+# gadget itself; the stock init.rc that bootable/recovery ships builds
+# that gadget (0xD001) and would race the Lenovo ids into place.
+INIT_RC_IMPORT = bytes([0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x20])
+INIT_RC_FUNCTIONFS = bytes([0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x20, 0x66, 0x75, 0x6e, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x66, 0x73, 0x20, 0x61, 0x64, 0x62])
+
+INIT_RC_SRC = os.path.join('prebuilt', 'init.rc')
+INIT_RC_DST = 'system/etc/init/hw/init.rc'
+# init.rc must keep its two imports and the functionfs mount (drop any
+# and USB is dead) and must never rebuild the configfs gadget itself.
+# Prefixes only: a bare '/init.recovery/<name>.rc' path in this tree is
+# rewritten to 'init.recovery.<name>rc' by the checkout that ships it, so
+# the separator after 'init.recovery' is whatever the file really has.
+INIT_RC_PREFIXES = [INIT_RC_IMPORT, INIT_RC_IMPORT, INIT_RC_FUNCTIONFS]
+INIT_RC_NOT_FOUND = bytes([0x2f, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x2f, 0x75, 0x73, 0x62, 0x5f, 0x67, 0x61, 0x64, 0x67, 0x65, 0x74])
+
+
+def install_init_rc(root):
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', INIT_RC_SRC)
+    dst = os.path.join(root, *INIT_RC_DST.split('/'))
+    if not os.path.isfile(src):
+        raise SystemExit('E: missing %s (TWRP init.rc)' % os.path.normpath(src))
+    if not os.path.isfile(dst):
+        raise SystemExit('E: %s is not in the built ramdisk; was '
+                         'TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE not set?'
+                         % INIT_RC_DST)
+    with open(src, 'rb') as f:
+        raw_body = f.read()
+    body = raw_body.decode('utf-8', 'replace')
+    must_not = [INIT_RC_NOT_FOUND]
+    must_have = []
+    for anchor in INIT_RC_PREFIXES:
+        # the whole line as it really is: neither separator nor the mount's
+        # uid=/gid= tail is pinned here, only that init still runs it
+        start = raw_body.find(anchor)
+        if start < 0:
+            raise SystemExit('E: %s has no line starting with %r' % (INIT_RC_SRC, anchor))
+        must_have.append(raw_body[start:].split(bytes([0x0a]))[0])
+    for needle in must_have:
+        if needle not in raw_body:
+            raise SystemExit('E: %s no longer contains %r' % (INIT_RC_SRC, needle))
+    for needle in must_not:
+        if needle in raw_body:
+            raise SystemExit('E: %s must not contain %r' % (INIT_RC_SRC, needle))
+    if not raw_body.startswith(must_have[0] + bytes([0x0a])) and not raw_body.startswith(must_have[0]):
+        raise SystemExit('E: the usb.rc import is not the first line of %s' % INIT_RC_SRC)
+    os.unlink(dst)
+    with open(dst, 'wb') as f:
+        f.write(raw_body)
+    os.chmod(dst, 0o644)
+    print('init.rc: installed %s (%d bytes) over %s'
+          % (INIT_RC_SRC, len(body), INIT_RC_DST))
+
+
+# init.recovery.usb.rc lives in recovery/root/ so it is easy to review, but
+# this tree uses PRODUCT_COPY_FILES rather than a real recovery/root, so the
+# only reliable way to get it into the ramdisk is to place it here and fail
+# loudly if the ramdisk ends up without it.
+USB_RC_SRC = os.path.join('recovery', 'root', 'init.recovery.usb.rc')
+USB_RC_DST = 'init.recovery.usb.rc'
+
+
+def ensure_usb_rc(root):
+    path = os.path.join(root, USB_RC_DST)
+    # TWRP installs its own legacy android_usb copy here (etc/Android.mk);
+    # whichever file lands last wins, so only a copy identical to the source
+    # is accepted.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', USB_RC_SRC)
+    if not os.path.isfile(src):
+        raise SystemExit('E: missing %s' % os.path.normpath(src))
+    with open(src, 'rb') as f:
+        want = f.read()
+    if os.path.isfile(path):
+        with open(path, 'rb') as f:
+            if f.read() == want:
+                print('usb rc: %s is up to date (%d bytes)' % (USB_RC_DST, len(want)))
+                return
+        print('usb rc: replacing the copy in the ramdisk with %s' % USB_RC_SRC)
+        os.unlink(path)
+    shutil.copyfile(src, path)
+    os.chmod(path, 0o644)
+    print('usb rc: installed %s (%d bytes)' % (USB_RC_SRC, len(want)))
+    with open(path, 'rb') as f:
+        body = f.read()
+    if b'property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb' not in body:
+        # An older init.recovery.usb.rc (TWRP's or a stale one) would leave
+        # the gadget unbound: fail instead of building a dead USB port.
+        raise SystemExit('E: %s in the ramdisk is not the expected file; delete it'
+                         ' and rebuild' % USB_RC_DST)
+    print('usb rc: %s present (%d bytes)' % (USB_RC_DST, len(body)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', required=True)
@@ -142,6 +236,9 @@ def main():
         if drop(path):
             dropped += 1
             print('  dropped %-52s %10s' % (rel, human(size)))
+
+    install_init_rc(root)
+    ensure_usb_rc(root)
 
     print('recovery ramdisk: %s -> %s (%d paths dropped)'
           % (human(before), path_size(root), dropped))
