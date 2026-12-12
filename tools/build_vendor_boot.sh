@@ -74,6 +74,14 @@ fi
 export GOGC="${GOGC:-100}"
 export GOMEMLIMIT="${GOMEMLIMIT:-12GiB}"
 
+# A few of the fetched projects need one-line source fixes that cannot be
+# expressed from this tree (see the header of the script). They are applied
+# here, after the sync and before anything is compiled, and --strict stops the
+# build if a patch no longer matches its anchor instead of letting the
+# compiler fail 30 minutes later with a message that does not say why.
+echo "==> patching the fetched OrangeFox sources"
+python3 "$TREE/tools/patch_orangefox_sources.py" --root . --strict
+
 # adbd is what lets the recovery be driven over USB once it boots.
 # The image header version in BOARD_BOOT_HEADER_VERSION is Android 13+ (v4);
 # AOSP 12.1's mkbootimg may refuse to wrap a v4 vendor_boot. That is not fatal
@@ -85,8 +93,13 @@ mka adbd recoveryimage vendorbootimage -j"${JOBS}"
 mka_rc=$?
 set -e
 echo "==> mka returned $mka_rc"
-if [ "$mka_rc" -ne 0 ] && [ ! -d "$OUT/recovery/root" ]; then
-	echo "E: the build failed and no recovery ramdisk was produced" >&2
+# A ramdisk directory proves nothing: ninja creates $OUT/recovery/root on its
+# first recovery rule and leaves a partial tree behind when a later compile
+# fails. Packing that produced images that were missing libs (the verifier
+# then blamed the trimmer, not the compiler). Only a successful mka is
+# followed by packing; a failed one stops here with its own error.
+if [ "$mka_rc" -ne 0 ]; then
+	echo "E: mka failed (rc=$mka_rc); not packing an incomplete ramdisk." >&2
 	exit 1
 fi
 

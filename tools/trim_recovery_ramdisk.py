@@ -124,6 +124,10 @@ INIT_RC_IMPORT = bytes([0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x20])
 INIT_RC_FUNCTIONFS = bytes([0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x20, 0x66, 0x75, 0x6e, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x66, 0x73, 0x20, 0x61, 0x64, 0x62])
 
 INIT_RC_SRC = os.path.join('prebuilt', 'init.rc')
+# The stock init.rc is copied into the tree by build/make's
+# system_root_recovery_init_rc_installer.mk, into $(TARGET_RECOVERY_ROOT_OUT).
+# This device sets TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE := true, so that
+# install is skipped and prebuilt/init.rc is the only init.rc in the ramdisk.
 INIT_RC_DST = 'system/etc/init/hw/init.rc'
 # init.rc must keep its two imports and the functionfs mount (drop any
 # and USB is dead) and must never rebuild the configfs gadget itself.
@@ -136,13 +140,18 @@ INIT_RC_NOT_FOUND = bytes([0x2f, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x2f, 0x75,
 
 def install_init_rc(root):
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', INIT_RC_SRC)
-    dst = os.path.join(root, *INIT_RC_DST.split('/'))
     if not os.path.isfile(src):
         raise SystemExit('E: missing %s (TWRP init.rc)' % os.path.normpath(src))
-    if not os.path.isfile(dst):
-        raise SystemExit('E: %s is not in the built ramdisk; was '
-                         'TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE not set?'
-                         % INIT_RC_DST)
+    dst = os.path.join(root, *INIT_RC_DST.split('/'))
+    # Never write over a stock init.rc. That file is there only because
+    # TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE did not take effect, and in
+    # recovery it is the file that imports the USB rc and mounts functionfs.
+    # Replacing it with prebuilt/init.rc throws that away silently.
+    if os.path.lexists(dst):
+        raise SystemExit('E: %s is already in the ramdisk, so '
+                         'TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE := true did '
+                         'not take effect; refusing to replace it' % INIT_RC_DST)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(src, 'rb') as f:
         raw_body = f.read()
     body = raw_body.decode('utf-8', 'replace')
@@ -163,12 +172,13 @@ def install_init_rc(root):
             raise SystemExit('E: %s must not contain %r' % (INIT_RC_SRC, needle))
     if not raw_body.startswith(must_have[0] + bytes([0x0a])) and not raw_body.startswith(must_have[0]):
         raise SystemExit('E: the usb.rc import is not the first line of %s' % INIT_RC_SRC)
-    os.unlink(dst)
+    if os.path.lexists(dst):
+        os.unlink(dst)
     with open(dst, 'wb') as f:
         f.write(raw_body)
     os.chmod(dst, 0o644)
-    print('init.rc: installed %s (%d bytes) over %s'
-          % (INIT_RC_SRC, len(body), INIT_RC_DST))
+    print('init.rc: installed %s (%d bytes) as %s'
+          % (INIT_RC_SRC, len(raw_body), INIT_RC_DST))
 
 
 # init.recovery.usb.rc lives in recovery/root/ so it is easy to review, but

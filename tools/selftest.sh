@@ -21,6 +21,15 @@ VERIFY="$HERE/verify_vendor_boot.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+echo "==> checking the source-tree patch"
+# The OrangeFox sources arrive through orangefox_sync.sh, not through this
+# repository, so the one compile fix that lives inside another project is
+# applied by tools/patch_orangefox_sources.py before mka. Run it against
+# fixtures: a partitionmanager.cpp shaped like fox_12.1's include block with the
+# two AID_MEDIA_RW calls that failed run 49034054662, plus the already-patched,
+# unused-constant, missing-anchor, fallback-anchor, CRLF and missing-file cases.
+python3 "$HERE/patch_orangefox_sources.py" --selftest "$WORK/patch"
+
 echo "==> stock vendor_boot: $STOCK"
 python3 "$TOOL" info "$STOCK" | head -12
 
