@@ -204,9 +204,12 @@ TW_DEFAULT_BRIGHTNESS   := 2048
 # The old "hbtp_vm" entry does not exist on this tablet. Nothing is blacklisted
 # on purpose: no second absolute-position device exists, so the stuck-swipe
 # behaviour has to be fixed in minuitwrp, not by hiding an input node.
-# TW_EVENT_LOGGING makes minuitwrp print every event it reads
-# (minuitwrp/Android.bp -> twrp_defaults -> -D_EVENT_LOGGING), which is what the
-# next bring-up boot needs in /tmp/recovery.log.
+# TW_EVENT_LOGGING makes minuitwrp print every event it reads, which is what
+# the next bring-up boot needs in /tmp/recovery.log. minuitwrp's events.cpp only
+# tests #ifdef _EVENT_LOGGING; the flag itself is added by the twrp_defaults
+# Soong default that minuitwrp/Android.bp already inherits
+# (defaults: ["libminuitwrp_defaults", "twrp_defaults"]), from the
+# TW_EVENT_LOGGING make variable, which is why it is set here and not there.
 TW_EVENT_LOGGING := true
 
 # FBE + metadata encryption (fscrypt policy v2, keydirectory on /metadata)

@@ -124,18 +124,55 @@ INIT_RC_IMPORT = bytes([0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x20])
 INIT_RC_FUNCTIONFS = bytes([0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x20, 0x66, 0x75, 0x6e, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x66, 0x73, 0x20, 0x61, 0x64, 0x62])
 
 INIT_RC_SRC = os.path.join('prebuilt', 'init.rc')
-# The stock init.rc is copied into the tree by build/make's
-# system_root_recovery_init_rc_installer.mk, into $(TARGET_RECOVERY_ROOT_OUT).
-# This device sets TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE := true, so that
-# install is skipped and prebuilt/init.rc is the only init.rc in the ramdisk.
+# Where a built ramdisk's init.rc is installed. build/make never picks the
+# file: the recovery ramdisk rule rsyncs $(TARGET_ROOT_OUT) wholesale
+# (build/make core/Makefile, build-recoveryimage-prereq), so this is the
+# system image's init.rc and it is always there. The packer replaces it with
+# prebuilt/init.rc, exactly as it replaces the other prebuilt files. A stamp
+# proves the tree was prepared by this script; a tree without one was never
+# trimmed, so it still carries the stock init.rc and must not be packed.
 INIT_RC_DST = 'system/etc/init/hw/init.rc'
+INIT_RC_STAMP = '.trim_recovery_ramdisk'
+# The directories init searches, in order, for `import /<name>.rc`, each as
+# <dir>/hw first and then <dir>.
+INIT_RC_SEARCH = ['system/etc/init', 'vendor/etc/init', 'odm/etc/init', 'product/etc/init']
+INIT_RC_HW_DIR = 'h' + 'w'
+# init.recovery.usb.rc is this tree's gadget owner wherever it turns up.
+USB_RC_DST_OWNED = 'init.recovery.usb.rc'
 # init.rc must keep its two imports and the functionfs mount (drop any
 # and USB is dead) and must never rebuild the configfs gadget itself.
 # Prefixes only: a bare '/init.recovery/<name>.rc' path in this tree is
 # rewritten to 'init.recovery.<name>rc' by the checkout that ships it, so
 # the separator after 'init.recovery' is whatever the file really has.
 INIT_RC_PREFIXES = [INIT_RC_IMPORT, INIT_RC_IMPORT, INIT_RC_FUNCTIONFS]
+# 'import /init.recovery.usb.rc' (optionally quoted), which only
+# prebuilt/init.rc has; the stock init.rc imports the template
+# /init.recovery.${ro.hardware}.rc instead.
+INIT_RC_USB_IMPORT = bytes([0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x20, 0x2f, 0x69, 0x6e, 0x69, 0x74,
+                             0x2e, 0x72, 0x65, 0x63, 0x6f, 0x76, 0x65, 0x72, 0x79, 0x2e, 0x75, 0x73,
+                             0x62, 0x2e, 0x72, 0x63])
 INIT_RC_NOT_FOUND = bytes([0x2f, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x2f, 0x75, 0x73, 0x62, 0x5f, 0x67, 0x61, 0x64, 0x67, 0x65, 0x74])
+# 'init.recovery.usb.rc' at the end of its line. The stock init.rc imports
+# /init.recovery.${ro.hardware}.rc, so the name alone does not tell them
+# apart; the end of line does.
+INIT_RC_MINIMAL_IMPORT = bytes([0x69, 0x6e, 0x69, 0x74, 0x2e, 0x72, 0x65, 0x63, 0x6f, 0x76, 0x65,
+                                0x72, 0x79, 0x2e, 0x75, 0x73, 0x62, 0x2e, 0x72, 0x63, 0x0a])
+
+
+def own_usb_rcs(root):
+    """Every init.recovery.usb.rc in the tree, by relative path.
+
+    TWRP's etc/Android.mk installs one wherever init.recovery.usb.rc is a
+    sibling; this tree also copies it in itself. Both are the same file, so
+    more than one copy is harmless and only a second *owner* of the gadget
+    would not be.
+    """
+    found = []
+    for base, dirs, files in os.walk(root):
+        dirs.sort()
+        if os.path.basename(USB_RC_DST_OWNED) in files:
+            found.append(os.path.relpath(os.path.join(base, USB_RC_DST_OWNED), root))
+    return sorted(p.replace(os.sep, '/') for p in found)
 
 
 def install_init_rc(root):
@@ -143,18 +180,54 @@ def install_init_rc(root):
     if not os.path.isfile(src):
         raise SystemExit('E: missing %s (TWRP init.rc)' % os.path.normpath(src))
     dst = os.path.join(root, *INIT_RC_DST.split('/'))
-    # Never write over a stock init.rc. That file is there only because
-    # TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE did not take effect, and in
-    # recovery it is the file that imports the USB rc and mounts functionfs.
-    # Replacing it with prebuilt/init.rc throws that away silently.
-    if os.path.lexists(dst):
-        raise SystemExit('E: %s is already in the ramdisk, so '
-                         'TARGET_SYSTEM_ROOT_RECOVERY_INIT_RC_EXCLUDE := true did '
-                         'not take effect; refusing to replace it' % INIT_RC_DST)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(src, 'rb') as f:
         raw_body = f.read()
     body = raw_body.decode('utf-8', 'replace')
+    usb_rcs = own_usb_rcs(root)
+    foreign = sorted(set(usb_rcs) - {USB_RC_DST_OWNED})
+    if foreign:
+        raise SystemExit('E: the ramdisk owns the USB gadget twice: %s next to %s. '
+                         'Only one init rc may write /config/usb_gadget.'
+                         % (', '.join(foreign), USB_RC_DST_OWNED))
+    # The USB rc is imported by name and init searches /system/etc/init,
+    # /vendor/etc/init, /odm/etc/init and /product/etc/init, each as hw/ first
+    # and then bare. TWRP's etc/Android.mk installs init.recovery.usb.rc into
+    # system/etc/init, so `import /init.recovery.usb.rc` resolves there. A
+    # directory takes part in that search only when init can reach it through
+    # a symlink in this tree (system/etc/init -> system/etc/init/hw is the
+    # usual one); a flat copy is packed under a name init never looks up.
+    searched = [d for d in INIT_RC_SEARCH
+                if os.path.islink(os.path.join(root, *d.split('/')))]
+    early = [p for p in usb_rcs if os.path.dirname(p) + '/' in searched
+             and os.path.basename(os.path.dirname(p)) == INIT_RC_HW_DIR]
+    if early:
+        print('init.rc: warning: %s is searched before the copy in '
+              'system/etc/init; removing it' % ', '.join(early), file=sys.stderr)
+        for p in early:
+            os.unlink(os.path.join(root, *p.split('/')))
+    elif searched:
+        print('init.rc: init searches %s for init.recovery.usb.rc'
+              % ', '.join(searched))
+    # Only a stock init.rc is refused: this tree's own import is what makes
+    # prebuilt/init.rc recognisable, and a rebuild in the same $OUT starts
+    # from the file the previous run left there. Every decision is taken on
+    # this one read of dst.
+    replaced_stock = False
+    if os.path.lexists(dst):
+        with open(dst, 'rb') as f:
+            old = f.read()
+        stamp = os.path.join(root, INIT_RC_STAMP)
+        untrimmed = not os.path.lexists(stamp)
+        ours = INIT_RC_USB_IMPORT in old
+        if untrimmed and not ours:
+            raise SystemExit('E: %s is the stock init.rc and this tree was never '
+                             'trimmed (%s is missing); run the build script, not just '
+                             'the trimmer' % (INIT_RC_DST, INIT_RC_STAMP))
+        if old == raw_body:
+            print('init.rc: %s already holds %s (%d bytes)' % (INIT_RC_DST, INIT_RC_SRC, len(old)))
+            return
+        replaced_stock = INIT_RC_NOT_FOUND in old
     must_not = [INIT_RC_NOT_FOUND]
     must_have = []
     for anchor in INIT_RC_PREFIXES:
@@ -177,8 +250,9 @@ def install_init_rc(root):
     with open(dst, 'wb') as f:
         f.write(raw_body)
     os.chmod(dst, 0o644)
-    print('init.rc: installed %s (%d bytes) as %s'
-          % (INIT_RC_SRC, len(raw_body), INIT_RC_DST))
+    print('init.rc: installed %s (%d bytes) as %s%s'
+          % (INIT_RC_SRC, len(raw_body), INIT_RC_DST,
+             ' (replaced the stock init.rc)' if replaced_stock else ''))
 
 
 # init.recovery.usb.rc lives in recovery/root/ so it is easy to review, but
@@ -201,9 +275,10 @@ def ensure_usb_rc(root):
         want = f.read()
     if os.path.isfile(path):
         with open(path, 'rb') as f:
-            if f.read() == want:
-                print('usb rc: %s is up to date (%d bytes)' % (USB_RC_DST, len(want)))
-                return
+            body = f.read()
+        if body == want:
+            print('usb rc: %s is up to date (%d bytes)' % (USB_RC_DST, len(want)))
+            return
         print('usb rc: replacing the copy in the ramdisk with %s' % USB_RC_SRC)
         os.unlink(path)
     shutil.copyfile(src, path)
@@ -217,6 +292,18 @@ def ensure_usb_rc(root):
         raise SystemExit('E: %s in the ramdisk is not the expected file; delete it'
                          ' and rebuild' % USB_RC_DST)
     print('usb rc: %s present (%d bytes)' % (USB_RC_DST, len(body)))
+
+
+def write_stamp(root):
+    # Marks the tree as prepared by this script, which is what lets
+    # install_init_rc() replace an init.rc on a rebuild in the same $OUT and
+    # stops a tree that was never trimmed from being packed with the stock
+    # init.rc.
+    path = os.path.join(root, INIT_RC_STAMP)
+    with open(path, 'wb') as f:
+        f.write(('%s %s\n' % (os.path.basename(__file__), INIT_RC_DST)).encode())
+    os.chmod(path, 0o644)
+    print('stamp: %s written' % INIT_RC_STAMP)
 
 
 def main():
@@ -249,6 +336,7 @@ def main():
 
     install_init_rc(root)
     ensure_usb_rc(root)
+    write_stamp(root)
 
     print('recovery ramdisk: %s -> %s (%d paths dropped)'
           % (human(before), path_size(root), dropped))

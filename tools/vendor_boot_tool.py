@@ -281,6 +281,35 @@ def _newc(name, mode, ino, data=b"", nlink=1):
     return out
 
 
+def dangling_links(links, existing):
+    """[(rel, resolved_target)] for links whose target is not here.
+
+    links: {rel: target} as os.readlink() reports them, with '/' separators.
+    existing: {rel: S_IF*}. An absolute target is a path in the booted system,
+    a relative one is a sibling of the link inside the ramdisk; both are
+    looked up by name, which is what lets /system -> /system_root and
+    /odm/etc -> /vendor/odm/etc resolve. Only a target that is in neither set
+    is unresolvable.
+    """
+    kinds = {rel.rstrip('/') for rel in existing}
+    dirs = {rel.rstrip('/') for rel in existing if existing[rel] == stat.S_IFDIR}
+    out = []
+    for rel, target in links.items():
+        if target.startswith('/'):
+            resolved = target.lstrip('/')
+        else:
+            resolved = os.path.join(os.path.dirname(rel), target)
+        resolved = os.path.normpath(resolved).replace(os.sep, '/')
+        if resolved == '.':
+            resolved = ''
+        if resolved in kinds:
+            continue
+        if target.endswith('/') and resolved in dirs:
+            continue
+        out.append((rel, resolved))
+    return out
+
+
 def cpio_from_dir(root):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
@@ -290,9 +319,33 @@ def cpio_from_dir(root):
         dirnames.sort()
         for name in sorted(dirnames) + sorted(filenames):
             full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, root)
+            rel = os.path.relpath(full, root).replace(os.sep, '/')
             entries.append((rel, full))
-    entries.sort(key=lambda e: (e[0].count("/"), e[0]))
+    # A ramdisk is a tree of symlinks (system/etc/init -> system/etc/init/hw,
+    # system_ext -> /system/system_ext), and a file that is imported by name
+    # is only found through one of them. A link whose target is in the tree
+    # but reaches it as a folder, or is not here at all, means the file would
+    # be packed and never read. Not fatal: stock ramdisks carry links into
+    # paths that are only mounts at boot, and the build owns them; the
+    # warning names them so the USB rc can be checked against it.
+    links = {}
+    kinds = {}
+    for rel, full in entries:
+        st = os.lstat(full)
+        if stat.S_ISLNK(st.st_mode):
+            links[rel] = os.readlink(full)
+            kinds[rel] = stat.S_IFLNK
+        elif stat.S_ISDIR(st.st_mode):
+            kinds[rel] = stat.S_IFDIR
+        else:
+            kinds[rel] = stat.S_IFREG
+    broken = dangling_links(links, kinds)
+    if broken:
+        sys.stderr.write("warning: %d symlink(s) do not resolve inside the "
+                         "ramdisk: %s\n"
+                         % (len(broken),
+                            ", ".join("%s -> %s" % (r, t) for r, t in broken[:10])))
+    entries.sort(key=lambda e: (e[0].count('/'), e[0]))
 
     buf = []
     ino = 1
@@ -589,6 +642,16 @@ def cmd_repack(args):
     if args.recovery_ramdisk:
         path = args.recovery_ramdisk
         if os.path.isdir(path):
+            # `extract` writes the fragments as plain files into the output
+            # directory next to the page-aligned .cpio copies and the dtb, so
+            # repacking that directory as a tree would pack the compressed
+            # fragments and header.json into the ramdisk.
+            frag = "%d_%s_%s" % (rec_index, TYPE_NAMES[TYPE_RECOVERY].lower(),
+                                 stock.fragments[rec_index]["name"] or "unnamed")
+            if os.path.isfile(os.path.join(path, frag)):
+                raise SystemExit("E: %s is `extract` output, not an unpacked ramdisk (it "
+                                 "holds %s). Unpack that file first, then pass the "
+                                 "directory it unpacks to." % (path, frag))
             data = compress(cpio_from_dir(path), args.compress or "lz4")
         else:
             with open(path, "rb") as f:
