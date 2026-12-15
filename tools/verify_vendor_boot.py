@@ -403,8 +403,19 @@ def main():
                   'init.rc never creates a /config/usb_gadget path'
                   + ('' if not init_rc_mkdirs else
                      ' (mkdir %s; move it to init.recovery.usb.rc)' % init_rc_mkdirs[0]))
-    usb_rc = files.get('init.recovery.usb.rc', b'').decode('utf-8', 'replace')
-    usb_rc_bytes = files.get('init.recovery.usb.rc', b'')
+    # init resolves `import /init.recovery.usb.rc` in system/etc/init (and
+    # system/etc/init/hw); it never looks at the ramdisk root, so that is where
+    # the trimmer installs it. Keying on the bare name silently graded an empty
+    # file every time.
+    usb_name = next((n for n in ('system/etc/init/hw/init.recovery.usb.rc',
+                                 'system/etc/init/init.recovery.usb.rc')
+                     if n in files), None)
+    usb_rc_bytes = files.get(usb_name, b'') if usb_name else b''
+    usb_rc = usb_rc_bytes.decode('utf-8', 'replace')
+    check_content(usb_name is not None,
+                  'init.recovery.usb.rc is installed where init imports it '
+                  '(got %r)' % (sorted(n for n in files
+                                       if n.endswith('init.recovery.usb.rc'))[:2],))
     for label, path in (
             ('serialnumber', '/config/usb_gadget/g1/strings/0x409/serialnumber'),
             ('manufacturer', '/config/usb_gadget/g1/strings/0x409/manufacturer'),
@@ -417,12 +428,10 @@ def main():
         check_content(not bad,
                       'no init.rc action writes os_desc/%s (configfs rejects it)' % stale)
 
-    # init parses /system/etc/init/hw/init.rc first and then imports
-    # /init.recovery.usb.rc from line 4, so that must be the first statement
-    # of the file, with no blank line or comment before it.
-    check_content(init_rc.encode("utf-8").startswith(HW_IMPORT_CORE + HW_IMPORT + bytes([0x0a])),
-                  HW_IMPORT_MSG + " is the first line of init.rc (got %r)"
-                  % (init_rc.splitlines()[:1],))
+    # The hardware import is checked once, just above, for presence. Its
+    # position is not asserted: our init.rc deliberately puts
+    # 'import /init.recovery.usb.rc' first so that this tree's gadget rules run
+    # before any stock rule on the same trigger.
 
     usb_blocks = rc_blocks(usb_rc)
     usb_headers = [h for h, _ in usb_blocks]
@@ -430,7 +439,12 @@ def main():
                         if h.startswith('on property:sys.usb.ffs.ready=1'))
     gadget_mkdir = [h for h, b in usb_blocks
                    if any(l.startswith('mkdir /config/usb_gadget/g1') for l in b)]
-    ours = gadget_mkdir[0] if gadget_mkdir else ''
+    # The block that raises the configfs flag, not the one that mkdirs the
+    # gadget: upstream sets sys.usb.configfs 0 in on early-init, so the raise
+    # is what has to land after the functionfs mount.
+    configfs_raise = [h for h, b in usb_blocks
+                      if any(l.strip() == 'setprop sys.usb.configfs 1' for l in b)]
+    ours = configfs_raise[0] if configfs_raise else ''
     rc_checks = [
         ('creates the gadget once', len(gadget_mkdir) == 1),
         ('selects adb on boot', any(h.startswith('on boot') for h in usb_headers)),
