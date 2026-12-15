@@ -403,13 +403,18 @@ def main():
                   'init.rc never creates a /config/usb_gadget path'
                   + ('' if not init_rc_mkdirs else
                      ' (mkdir %s; move it to init.recovery.usb.rc)' % init_rc_mkdirs[0]))
-    # init resolves `import /init.recovery.usb.rc` in system/etc/init (and
-    # system/etc/init/hw); it never looks at the ramdisk root, so that is where
-    # the trimmer installs it. Keying on the bare name silently graded an empty
-    # file every time.
-    usb_name = next((n for n in ('system/etc/init/hw/init.recovery.usb.rc',
-                                 'system/etc/init/init.recovery.usb.rc')
-                     if n in files), None)
+    # init resolves `import /init.recovery.usb.rc` in system/etc/init (hw/
+    # first), vendor/etc/init, odm/etc/init and product/etc/init, never at the
+    # ramdisk root, and build_vendor_boot.sh packs $OUT/recovery/root flat. The
+    # trimmer installs the file at the root, so this graded b'' until it was
+    # keyed on both the searched paths and the root copy.
+    USB_SEARCH = ('system/etc/init/hw/init.recovery.usb.rc',
+                  'system/etc/init/init.recovery.usb.rc',
+                  'vendor/etc/init/init.recovery.usb.rc',
+                  'odm/etc/init/init.recovery.usb.rc',
+                  'product/etc/init/init.recovery.usb.rc',
+                  'init.recovery.usb.rc')
+    usb_name = next((n for n in USB_SEARCH if n in files), None)
     usb_rc_bytes = files.get(usb_name, b'') if usb_name else b''
     usb_rc = usb_rc_bytes.decode('utf-8', 'replace')
     check_content(usb_name is not None,
