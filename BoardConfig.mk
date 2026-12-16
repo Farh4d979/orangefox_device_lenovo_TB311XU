@@ -195,21 +195,32 @@ TW_MAX_BRIGHTNESS       := 4095
 TW_DEFAULT_BRIGHTNESS   := 2048
 
 # Input devices, read from the running tablet (/proc/bus/input/devices):
-#   event3 himax-touchscreen  EV_ABS, INPUT_PROP_DIRECT, X 0..11999 Y 0..19199
 #   event0 mtk-pmic-keys      KEY_POWER / KEY_VOLUMEDOWN
 #   event1 mtk-kpd            KEY_VOLUMEUP
-#   event2 "mt6768-mt6358 Headset Jack"   keys and jack switches only
-#   event4 hall-switch-input  KEY_NAV_INFO / KEY_BRIGHTNESS_MENU + SW_LID
-#   event5-8 aw_sar0_ch0d/1d/3d/4d        EV_KEY only, no EV_ABS
-# The old "hbtp_vm" entry does not exist on this tablet. Nothing is blacklisted
-# on purpose: no second absolute-position device exists, so the stuck-swipe
-# behaviour has to be fixed in minuitwrp, not by hiding an input node.
-# TW_EVENT_LOGGING makes minuitwrp print every event it reads, which is what
-# the next bring-up boot needs in /tmp/recovery.log. minuitwrp's events.cpp only
-# tests #ifdef _EVENT_LOGGING; the flag itself is added by the twrp_defaults
-# Soong default that minuitwrp/Android.bp already inherits
-# (defaults: ["libminuitwrp_defaults", "twrp_defaults"]), from the
-# TW_EVENT_LOGGING make variable, which is why it is set here and not there.
+#   event2 himax-touchscreen  the only absolute-position device:
+#                             EV_ABS, INPUT_PROP_DIRECT, MT protocol B,
+#                             ABS_MT_POSITION_X 0..11999, _Y 0..19199,
+#                             TOUCH_MAJOR/WIDTH_MAJOR/PRESSURE 0..200,
+#                             TRACKING_ID 0..65535
+#   event3 hall-switch-input  KEY_NAV_INFO / KEY_BRIGHTNESS_MENU + SW_LID
+#   event4-7 aw_sar0_ch0d/1d/3d/4d        EV_KEY only, no EV_ABS
+# A lift from event2 is a Protocol B packet: ABS_MT_TRACKING_ID ffffffff,
+# TOUCH_MAJOR 0, WIDTH_MAJOR 0, PRESSURE 0, BTN_TOUCH UP, then SYN_REPORT,
+# and it carries no ABS_MT_POSITION_X/Y. The TOUCH_MAJOR 0 and PRESSURE 0
+# assignments downgraded the release flag that TRACKING_ID -1 had just set,
+# so the lift never reached the GUI and a tap arrived as an endless
+# TOUCH_HOLD/TOUCH_REPEAT. tools/patch_orangefox_sources.py guards both
+# assignments against that. Nothing is blacklisted: no second
+# absolute-position device exists, so this has to be fixed in minuitwrp.
+# TW_EVENT_LOGGING enables that fix's verification: it sets the
+# tw_event_logging Soong flag, which vendor/twrp/build/soong/Android.bp
+# (module type "twrp", the "twrp_defaults" that minuitwrp/Android.bp and
+# gui/Android.bp inherit) turns into -D_EVENT_LOGGING. minuitwrp/events.cpp
+# and gui/gui.cpp only ever test #ifdef _EVENT_LOGGING, and events.cpp has
+# its own copy of that define commented out at the top, so the flag has to
+# come from the build system. It makes minuitwrp print every event it reads
+# and gui log TOUCH_* transitions to /tmp/recovery.log. Turn it off once
+# touch is confirmed working: it is pure logging overhead.
 TW_EVENT_LOGGING := true
 
 # FBE + metadata encryption (fscrypt policy v2, keydirectory on /metadata)
