@@ -212,16 +212,19 @@ TW_DEFAULT_BRIGHTNESS   := 2048
 # TOUCH_HOLD/TOUCH_REPEAT. tools/patch_orangefox_sources.py guards both
 # assignments against that. Nothing is blacklisted: no second
 # absolute-position device exists, so this has to be fixed in minuitwrp.
-# TW_EVENT_LOGGING enables that fix's verification: it sets the
-# tw_event_logging Soong flag, which vendor/twrp/build/soong/Android.bp
-# (module type "twrp", the "twrp_defaults" that minuitwrp/Android.bp and
-# gui/Android.bp inherit) turns into -D_EVENT_LOGGING. minuitwrp/events.cpp
-# and gui/gui.cpp only ever test #ifdef _EVENT_LOGGING, and events.cpp has
-# its own copy of that define commented out at the top, so the flag has to
-# come from the build system. It makes minuitwrp print every event it reads
-# and gui log TOUCH_* transitions to /tmp/recovery.log. Turn it off once
-# touch is confirmed working: it is pure logging overhead.
-TW_EVENT_LOGGING := true
+# TW_EVENT_LOGGING is DISABLED. It used to set the tw_event_logging Soong
+# flag, which vendor/twrp/build/soong/Android.bp (module type "twrp", the
+# "twrp_defaults" that minuitwrp/Android.bp and gui/Android.bp inherit) turns
+# into -D_EVENT_LOGGING. minuitwrp/events.cpp and gui/gui.cpp only ever test
+# #ifdef _EVENT_LOGGING, and events.cpp has its own copy of that define
+# commented out at the top, so the flag has to come from the build system.
+# It was turned on for one build only, to prove the touch fix above: that
+# build logged E:TOUCH_RELEASE for every lift, and touch now works. Its cost
+# is not free - it prints one line per input event, so a few minutes of
+# tapping produced a 1 MB /tmp/recovery.log, which is a tmpfs backed by RAM.
+# Set it back to true, on its own line, if a future input bug needs the raw
+# event stream again.
+TW_EVENT_LOGGING := false
 
 # FBE + metadata encryption (fscrypt policy v2, keydirectory on /metadata)
 TW_INCLUDE_CRYPTO               := true
