@@ -25,6 +25,17 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_BUILD_SUPER_PARTITION := false
 
+# Boot control HAL (HIDL) for the recovery ramdisk. The generic AOSP
+# impl (static libboot_control over the standard misc@2048
+# bootloader_control metadata) is what boot-hal-1-2 needs to register:
+# without it the passthrough fallback for boot@1.0 finds no impl, the
+# service exits 1 in ~1s, and fastbootd cannot resolve the active slot
+# suffix ("No such partition: system" when flashing system). The
+# fastboot mock impl provides IFastboot for fastbootd in recovery.
+PRODUCT_PACKAGES += \
+    android.hardware.boot@1.2-impl.recovery \
+    android.hardware.fastboot@1.1-impl-mock
+
 # This tree ships no kernel sources
 PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
 

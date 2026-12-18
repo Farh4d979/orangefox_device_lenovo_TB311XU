@@ -358,6 +358,23 @@ def main():
     check_content(not missing, "every DT_NEEDED library resolves%s"
           % ("" if not missing else " (missing %d: %s)" % (len(missing), detail)))
 
+    # Boot HAL impl: boot@1.2-service registers its 1.0 instance through
+    # the passthrough fallback, dlopen'ing this library by stem. Without
+    # it the service exits 1 in ~1s (LegacySupport: Could not get
+    # passthrough implementation for android.hardware.boot@1.0) and
+    # fastbootd cannot resolve the active slot suffix.
+    impl_name = "android.hardware.boot@1.0-impl-1.2.so"
+    impl_body = files.get("system/lib64/hw/" + impl_name)
+    check_content(impl_body is not None,
+                  "ramdisk contains system/lib64/hw/" + impl_name)
+    if impl_body is not None:
+        impl_missing = [lib for lib in (elf_needed(impl_body) or [])
+                        if lib not in libs]
+        check_content(not impl_missing,
+                      "boot HAL impl DT_NEEDED resolves%s"
+                      % ("" if not impl_missing
+                         else " (missing: %s)" % ", ".join(impl_missing)))
+
     # ------------------------------------------------------------ recovery init
     init_rc = files.get("system/etc/init/hw/init.rc", b'')
     init_rc = init_rc.decode('utf-8', 'replace') if init_rc else ''
