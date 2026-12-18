@@ -442,6 +442,8 @@ def main():
     usb_headers = [h for h, _ in usb_blocks]
     ffs_body = ' '.join(' '.join(b) for h, b in usb_blocks
                         if h.startswith('on property:sys.usb.ffs.ready=1'))
+    fastboot_bind_body = ' '.join(' '.join(b) for h, b in usb_blocks
+                                  if h.startswith('on property:sys.usb.config=fastboot &&'))
     gadget_mkdir = [h for h, b in usb_blocks
                    if any(l.startswith('mkdir /config/usb_gadget/g1') for l in b)]
     # The block that raises the configfs flag, not the one that mkdirs the
@@ -457,8 +459,12 @@ def main():
          'on property:sys.usb.config=adb' in usb_headers),
         ('binds only once adbd is ready',
          'on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb' in usb_headers),
-        ('never sets sys.usb.ffs.ready itself',
-         'ffs.ready 1' not in usb_rc and 'setprop sys.usb.ffs.ready' not in usb_rc),
+        # adbd/fastbootd raise sys.usb.ffs.ready themselves once their
+        # endpoints are open; init must never fake-raise it (that bound a
+        # dead gadget). Resetting it to 0 on config=none teardown is the
+        # one allowed manual write (upstream init.rc does the same).
+        ('never raises sys.usb.ffs.ready itself',
+         'ffs.ready 1' not in usb_rc and 'setprop sys.usb.ffs.ready 1' not in usb_rc),
         ('does not use the legacy android_usb interface',
          not any(l.startswith(('write', 'symlink', 'mkdir')) and 'android_usb' in l
                  for l in usb_rc.splitlines())),
@@ -469,6 +475,18 @@ def main():
         ('links ffs.adb into b.1 and binds the UDC',
          'symlink /config/usb_gadget/g1/functions/ffs.adb' in ffs_body
          and 'write /config/usb_gadget/g1/UDC ${sys.usb.controller}' in ffs_body),
+        ('creates the ffs.fastboot function',
+         'mkdir /config/usb_gadget/g1/functions/ffs.fastboot' in usb_rc),
+        ('mounts functionfs fastboot',
+         'mount functionfs fastboot /dev/usb-ffs/fastboot' in usb_rc),
+        ('handles sys.usb.config=fastboot',
+         'on property:sys.usb.config=fastboot' in usb_headers),
+        ('links ffs.fastboot into b.1 and binds the UDC',
+         'symlink /config/usb_gadget/g1/functions/ffs.fastboot' in fastboot_bind_body
+         and 'write /config/usb_gadget/g1/UDC ${sys.usb.controller}' in fastboot_bind_body),
+        ('binds fastboot as 0x18D1/0x4EE0',
+         'idVendor 0x18D1' in fastboot_bind_body
+         and 'idProduct 0x4EE0' in fastboot_bind_body),
         # functionfs is mounted by init.rc from 'on fs' and 'on post-fs-data'
         # fires afterwards; the reverse order leaves adbd waiting forever.
         ('raises sys.usb.configfs after the functionfs mount',
