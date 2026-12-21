@@ -1,25 +1,3 @@
-143852 Runner.Worker
-142224 soong_ui
-123044 provjobd2054129
-+ grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
-MemTotal:       16372420 kB
-MemAvailable:   13068724 kB
-SwapTotal:      19922936 kB
-SwapFree:       19922156 kB
-++ date -u +%T
-+ echo '=== 07:22:48 ==='
-=== 07:22:48 ===
-+ free -m
-               total        used        free      shared  buff/cache   available
-Mem:           15988        2952        3756          49        9280       12693
-Swap:          19455           0       19455
-+ df -h /
-+ tail -1
-/dev/root       146G   78G   68G  54% /
-+ ps -eo rss,comm --sort=-rss
-+ head -5
-  RSS COMMAND
-1954576 ninja
 143864 Runner.Worker
 142224 soong_ui
 136476 clang++.real
@@ -796,5 +774,27 @@ Swap:          19455           1       19454
 + grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
 MemTotal:       16372420 kB
 MemAvailable:   12674720 kB
+SwapTotal:      19922936 kB
+SwapFree:       19921900 kB
+++ date -u +%T
++ echo '=== 07:59:41 ==='
+=== 07:59:41 ===
++ free -m
+               total        used        free      shared  buff/cache   available
+Mem:           15988        3025         953          50       12009       12596
+Swap:          19455           1       19454
++ df -h /
++ tail -1
+/dev/root       146G   85G   61G  59% /
++ ps -eo rss,comm --sort=-rss
++ head -5
+  RSS COMMAND
+1968304 ninja
+228104 soong_ui
+163276 rustc
+143756 Runner.Worker
++ grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+MemTotal:       16372420 kB
+MemAvailable:   12898160 kB
 SwapTotal:      19922936 kB
 SwapFree:       19921900 kB
