@@ -1,0 +1,22 @@
+++ date -u +%T
++ echo '=== 07:07:27 ==='
+=== 07:07:27 ===
++ free -m
+               total        used        free      shared  buff/cache   available
+Mem:           15988         650        5360          47        9977       14944
+Swap:          19455           0       19455
++ df -h /
++ tail -1
+/dev/root       146G   73G   73G  51% /
++ ps -eo rss,comm --sort=-rss
++ head -5
+  RSS COMMAND
+139896 Runner.Worker
+117564 provjobd2054129
+100876 Runner.Listener
+71608 dockerd
++ grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+MemTotal:       16372420 kB
+MemAvailable:   15302508 kB
+SwapTotal:      19922936 kB
+SwapFree:       19922668 kB
