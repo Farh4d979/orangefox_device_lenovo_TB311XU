@@ -98,7 +98,7 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
 
-# OrangeFox has tw_mtp_enabled=1 persisted in /persist/Fox/.foxs and askes for
+# OrangeFox has tw_mtp_enabled=1 persisted in /persist/Fox/.foxs and asks for
 # mtp,adb as soon as the UI starts. MTP is excluded from this build
 # (TW_EXCLUDE_MTP), so nothing owns b.1/f2: downgrade to plain adb instead of
 # binding a configuration that is missing a function, which is what left the
