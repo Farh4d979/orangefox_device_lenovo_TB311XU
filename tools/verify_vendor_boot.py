@@ -375,6 +375,17 @@ def main():
                       % ("" if not impl_missing
                          else " (missing: %s)" % ", ".join(impl_missing)))
 
+    # boot@1.0 VINTF fragment: hwservicemanager's transport lookup for
+    # android.hardware.boot@1.0::IBootControl/default must find an
+    # hwbinder entry (the @1.1/@1.2 fragments alone leave it to the
+    # passthrough fallback, which is how the service used to die).
+    vintf10 = files.get(
+        "vendor/etc/vintf/manifest/android.hardware.boot@1.0.xml",
+        b"").decode("utf-8", "replace")
+    check_content("<name>android.hardware.boot</name>" in vintf10
+                  and "@1.0::IBootControl/default" in vintf10,
+                  "ramdisk contains boot@1.0 VINTF fragment")
+
     # ------------------------------------------------------------ recovery init
     init_rc = files.get("system/etc/init/hw/init.rc", b'')
     init_rc = init_rc.decode('utf-8', 'replace') if init_rc else ''
@@ -461,6 +472,11 @@ def main():
                         if h.startswith('on property:sys.usb.ffs.ready=1'))
     fastboot_bind_body = ' '.join(' '.join(b) for h, b in usb_blocks
                                   if h.startswith('on property:sys.usb.config=fastboot &&'))
+    hwsm_start_body = [b for h, b in usb_blocks
+                       if h == 'on property:init.svc.hwservicemanager=running']
+    fastboot_start_lines = [line for h, b in usb_blocks
+                            if h == 'on property:sys.usb.config=fastboot'
+                            for line in b]
     gadget_mkdir = [h for h, b in usb_blocks
                    if any(l.startswith('mkdir /config/usb_gadget/g1') for l in b)]
     # The block that raises the configfs flag, not the one that mkdirs the
@@ -504,6 +520,14 @@ def main():
         ('binds fastboot as 0x18D1/0x4EE0',
          'idVendor 0x18D1' in fastboot_bind_body
          and 'idProduct 0x4EE0' in fastboot_bind_body),
+        ('starts boot-hal-1-2 eagerly on hwservicemanager',
+         any('start boot-hal-1-2' in line
+             for b in hwsm_start_body for line in b)),
+        ('starts boot-hal-1-2 before fastbootd',
+         'start boot-hal-1-2' in fastboot_start_lines
+         and 'start fastbootd' in fastboot_start_lines
+         and fastboot_start_lines.index('start boot-hal-1-2')
+         < fastboot_start_lines.index('start fastbootd')),
         # functionfs is mounted by init.rc from 'on fs' and 'on post-fs-data'
         # fires afterwards; the reverse order leaves adbd waiting forever.
         ('raises sys.usb.configfs after the functionfs mount',

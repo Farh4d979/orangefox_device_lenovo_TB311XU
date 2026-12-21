@@ -29,6 +29,16 @@ on post-fs-data
     setprop sys.usb.controller "musb-hdrc"
     setprop sys.usb.ffs.aio_compat 0
 
+# Start the boot HAL eagerly, as soon as hwservicemanager is up:
+# fastbootd caches its bootctrl handle once at construction, and if
+# boot-hal-1-2 only starts on-demand from that first query (~1s later,
+# well after fastbootd constructed its handle at ~3.8s), the cached
+# handle stays null and GetCurrentSlot() returns "" for the process
+# lifetime - unsuffixed logical partition names (system, vendor)
+# then stop resolving. Registering at ~2.6s beats fastbootd to it.
+on property:init.svc.hwservicemanager=running
+    start boot-hal-1-2
+
 on fs
     # /dev/usb-ffs/adb is mounted by prebuilt/init.rc; do not mount it twice.
     mount configfs none /config
@@ -106,6 +116,7 @@ on property:sys.usb.config=mtp,adb
 on property:sys.usb.config=fastboot
     write /config/usb_gadget/g1/UDC "none"
     stop adbd
+    start boot-hal-1-2
     start fastbootd
 
 on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
